@@ -1,0 +1,81 @@
+import { useCallback, useEffect, useRef, useState, createContext, useContext } from 'react';
+import type { FormEvent, ReactNode, InputHTMLAttributes } from 'react';
+import { ArrowUpRight, CircleAlert, Layers3, LoaderCircle } from 'lucide-react';
+import { Link } from 'react-router';
+import { err } from './api.ts';
+import type { Language } from '../../../packages/shared/model.ts';
+
+const translations:Record<string,string>={
+  'Overview':'अवलोकन','Marketplace':'बाज़ार','Research':'शोध','Sign in':'साइन इन','Sign out':'साइन आउट',
+  'My orders':'मेरे ऑर्डर','Orders':'ऑर्डर','Home':'होम','Work':'काम','Earnings':'कमाई','Profile':'प्रोफ़ाइल',
+  'My group':'मेरा समूह','Discover groups':'समूह खोजें','Notifications':'सूचनाएँ','Assistant':'सहायक',
+  'Email':'ईमेल','Password':'पासवर्ड','Name':'नाम','Phone':'फ़ोन','Location':'स्थान','Save profile':'प्रोफ़ाइल सहेजें',
+  'Available hours per day':'प्रतिदिन उपलब्ध घंटे','Working days':'काम के दिन','Skills':'कौशल','Experience':'अनुभव',
+  'Work invitations':'काम के निमंत्रण','Accepted tasks':'स्वीकृत काम','Accept work':'काम स्वीकार करें',
+  'Decline':'अस्वीकार करें','Counteroffer':'वैकल्पिक प्रस्ताव','Expiry':'समाप्ति','Units':'इकाइयाँ',
+  'Update progress':'प्रगति दर्ज करें','Additional units':'नई तैयार इकाइयाँ','Notes':'टिप्पणी','Blocker':'रुकावट',
+  'Save draft':'मसौदा सहेजें','Send progress':'प्रगति भेजें','Send saved draft':'सहेजा मसौदा भेजें','Discard draft':'मसौदा हटाएँ',
+  'Read aloud':'सुनें','Pending':'लंबित','Verified earnings':'सत्यापित कमाई','Paid (demo)':'भुगतान (डेमो)',
+  'Approved, awaiting payout':'स्वीकृत, भुगतान बाकी','Contribution records':'योगदान का विवरण','Payout review':'भुगतान की समीक्षा',
+  'Your proposed amount':'आपकी प्रस्तावित राशि','Approve payout':'भुगतान स्वीकृत करें','Vote against':'असहमति दर्ज करें',
+  'Raise a dispute':'आपत्ति दर्ज करें','Reason':'कारण','Submit':'भेजें','My applications':'मेरे आवेदन',
+  'Join with code':'कोड से जुड़ें','Join code':'जुड़ने का कोड','Request to join':'जुड़ने का अनुरोध',
+  'Withdraw':'वापस लें','Apply to join':'जुड़ने के लिए आवेदन करें','Filter by location':'स्थान से छाँटें',
+  'Filter by category':'श्रेणी से छाँटें','Filter by skill':'कौशल से छाँटें','Message':'संदेश','All categories':'सभी श्रेणियाँ',
+  'Search':'खोजें','Search products':'उत्पाद खोजें','Quantity':'मात्रा','Delivery date':'डिलीवरी की तारीख',
+  'Delivery address':'डिलीवरी का पता','Customization':'अनुकूलन','Budget (₹)':'बजट (₹)','Send request':'अनुरोध भेजें',
+  'Bulk request':'थोक अनुरोध','Open workspace':'कार्यस्थल खोलें','Buyer':'खरीदार','SHG Leader':'समूह प्रमुख','SHG Member':'समूह सदस्य',
+  'Create account':'खाता बनाएँ','Voice and text assistant':'आवाज़ और लेखन सहायक','Ask the assistant':'सहायक से पूछें',
+  'Start microphone':'माइक शुरू करें','Stop microphone':'माइक रोकें','Confirm this progress update':'इस प्रगति की पुष्टि करें',
+  'This browser can use typed input.':'इस ब्राउज़र में आप लिखकर पूछ सकते हैं।',
+  'No records yet.':'अभी कोई रिकॉर्ड नहीं है।','No pending invitations.':'कोई निमंत्रण लंबित नहीं है।','No active tasks.':'अभी कोई सक्रिय काम नहीं है।',
+  'No earnings recorded yet.':'अभी कमाई दर्ज नहीं हुई है।','Back to orders':'ऑर्डर पर वापस जाएँ','Details':'विवरण',
+  'requested':'अनुरोध मिला','planning':'योजना बन रही है','inviting':'निमंत्रण भेजे गए','quoted':'मूल्य प्रस्ताव मिला','accepted':'स्वीकृत',
+  'production':'उत्पादन','ready':'तैयार','dispatched':'भेजा गया','completed':'पूरा','declined':'अस्वीकृत','cancelled':'रद्द',
+  'pending':'लंबित','approved':'स्वीकृत','withdrawn':'वापस लिया','closed':'बंद','review':'समीक्षा','paid':'भुगतान हुआ',
+};
+export const Locale=createContext<{lang:Language; setLang:(value:Language)=>void}>({lang:'en',setLang:()=>{}});
+export const useL=()=>{const {lang}=useContext(Locale);return (label:string)=>lang==='hi'?(translations[label]??label):label};
+export function Brand(){return <Link className="brand" to="/" aria-label="Womenova home"><span className="brand-icon"><Layers3 size={20}/></span>Womenova<span className="brand-period">.</span></Link>}
+export function Button({children,variant='',...props}:React.ButtonHTMLAttributes<HTMLButtonElement>&{variant?:string}) {
+  return <button {...props} className={('button '+variant+' '+(props.className??'')).trim()}>{children}</button>;
+}
+export function Go({to,children,variant='',arrow=false}:{to:string;children:ReactNode;variant?:string;arrow?:boolean}) {return <Link className={'button '+variant} to={to}>{children}{arrow&&<ArrowUpRight size={17}/>}</Link>}
+export function Badge({children,tone=''}:{children:ReactNode;tone?:string}){return <span className={'badge '+tone}>{children}</span>}
+export function Status({value}:{value:string}){const t=useL();return <Badge tone={['ready','paid','completed','approved','accepted'].includes(value)?'success':['declined','cancelled'].includes(value)?'danger':''}>{t(value.replaceAll('_',' '))}</Badge>}
+export function Field({label,...attrs}:InputHTMLAttributes<HTMLInputElement>&{label:string}){const t=useL();return <label className="field"><span>{t(label)}</span><input {...attrs}/></label>}
+export function Area({label,...attrs}:React.TextareaHTMLAttributes<HTMLTextAreaElement>&{label:string}){const t=useL();return <label className="field"><span>{t(label)}</span><textarea rows={3} {...attrs}/></label>}
+export function Choice({label,children,...attrs}:React.SelectHTMLAttributes<HTMLSelectElement>&{label:string;children:ReactNode}){const t=useL();return <label className="field"><span>{t(label)}</span><select {...attrs}>{children}</select></label>}
+export function Panel({title,children,sub,aside}:{title?:string;sub?:string;aside?:ReactNode;children:ReactNode}){
+  const t=useL();return <section className="panel">{title&&<div className="panel-head"><div><h2>{t(title)}</h2>{sub&&<p>{t(sub)}</p>}</div>{aside}</div>}{children}</section>;
+}
+export function ErrorText({message}:{message:string}){return message?<p role="alert" className="feedback error"><CircleAlert size={17}/>{message}</p>:null}
+export function Empty({children='No records yet.'}:{children?:string}){const t=useL();return <p className="empty">{t(children)}</p>}
+export function Loading(){return <div className="loading" role="status"><LoaderCircle size={20}/> Loading…</div>}
+export function PageTitle({name,description,aside,kicker}:{name:string;description?:string;aside?:ReactNode;kicker?:string}) {
+  const t=useL();return <div className="page-title"><div>{kicker&&<div className="eyebrow">{kicker}</div>}<h1>{t(name)}</h1>{description&&<p>{t(description)}</p>}</div>{aside}</div>;
+}
+export function Form({children,submit,onSubmit,success='Saved.',className='',variant=''}:{children?:ReactNode;submit:string;onSubmit:(d:FormData)=>Promise<unknown>;success?:string;className?:string;variant?:string}){
+  const t=useL(), [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+  async function handle(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();setBusy(true);setError('');setMessage('');
+    try {await onSubmit(new FormData(e.currentTarget));setMessage(success)} catch(e){setError(err(e))} finally {setBusy(false)}
+  }
+  return <form className={'form '+className} onSubmit={handle}>{children}<div className="action-row"><Button variant={variant} disabled={busy}>{busy?'Working…':t(submit)}</Button>{message&&<span role="status" className="success-text">{message}</span>}</div><ErrorText message={error}/></form>;
+}
+export function useResource<T>(load:()=>Promise<T>,dependencies:unknown[],interval=0) {
+  const [data,setData]=useState<T>(), [error,setError]=useState('');
+  const sequence=useRef(0);
+  const reload=useCallback(async()=>{
+    const request=++sequence.current;
+    try { const value=await load(); if(request===sequence.current){setData(value);setError('')} }
+    catch(e){ if(request===sequence.current)setError(err(e)) }
+  },dependencies);
+  useEffect(()=>{setData(undefined);setError('');void reload();if(interval){const timer=setInterval(()=>{if(document.visibilityState==='visible'&&navigator.onLine)void reload()},interval);return()=>clearInterval(timer)}},[reload,interval]);
+  return {data,error,reload};
+}
+export function ReadAloud({text,lang}:{text:string;lang:Language}){
+  const t=useL();
+  if(!('speechSynthesis' in window)) return null;
+  return <Button variant="quiet" type="button" onClick={()=>{speechSynthesis.cancel();const msg=new SpeechSynthesisUtterance(text);msg.lang=lang==='hi'?'hi-IN':'en-IN';speechSynthesis.speak(msg)}}>{t('Read aloud')}</Button>;
+}

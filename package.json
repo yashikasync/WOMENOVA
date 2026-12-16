@@ -1,0 +1,45 @@
+{
+  "name": "womenova",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "node --env-file-if-exists=.env --watch apps/api/main.ts",
+    "dev:web": "vite --configLoader native --config apps/web/vite.config.ts",
+    "start": "node --env-file-if-exists=.env apps/api/main.ts",
+    "build": "vite build --configLoader native --config apps/web/vite.config.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "playwright test",
+    "report": "node --env-file-if-exists=.env apps/api/report.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.15",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "@fontsource/noto-sans-devanagari": "^5.3.2",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.1.0",
+    "helmet": "^8.1.0",
+    "lucide-react": "^0.544.0",
+    "pg": "^8.16.3",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "react-router": "^7.9.1",
+    "zod": "^4.1.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/express": "^5.0.3",
+    "@types/node": "^24.4.0",
+    "@types/pg": "^8.15.5",
+    "@types/react": "^19.1.12",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.2",
+    "concurrently": "^9.2.1",
+    "typescript": "^5.9.2",
+    "vite": "^7.3.0"
+  }
+}

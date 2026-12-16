@@ -1,7 +1,7 @@
 import { indiaDay, inDays } from '../../packages/shared/model.ts';
 import type { Batch, Group, Invitation, Order, Payment, Profile, State } from '../../packages/shared/model.ts';
 import type { OrderAction } from './contracts.ts';
-import { activePending, closed, currentPayout, event, id, inventory, isReady, log, netPaid,
+import { activePending, actualRawCost, attempted, closed, currentPayout, event, heldQuote, id, inventory, isReady, log, netPaid,
   now, orderFor, plan, price, quoteOf, requireThat, settlements, tell } from './rules.ts';
 
 function ready(s: State, o: Order, actor: string) {
@@ -12,7 +12,7 @@ function ready(s: State, o: Order, actor: string) {
 }
 function assertPlanning(o: Order) {
   requireThat(['requested','planning','inviting','quoted'].includes(o.status) ||
-    (o.status==='accepted' && quoteOf(o)!.expires<now() && !o.payments.some(p=>p.paid)), 'Order has moved beyond planning.');
+    (o.status==='accepted' && quoteOf(o)!.expires<now() && !o.payments.some(p=>p.paid&&!p.review)), 'Order has moved beyond planning.');
 }
 const batchFor = (o: Order, id: string): Batch => {
   const b=o.batches.find(x=>x.id===id);
@@ -41,12 +41,20 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
     if (q && ['offered','accepted'].includes(q.state)) q.state='superseded';
     o.status='inviting';
   };
+  const publishPayout = (voters:string[],disputes:Record<string,string> = {}) => {
+    const lines:Record<string,number>={};
+    for (const c of o.contributions) if(c.verified)lines[c.memberId]=(lines[c.memberId]??0)+c.units*c.rate;
+    const total=Object.values(lines).reduce((n,x)=>n+x,0), q=quoteOf(o)!;
+    o.payouts.push({id:id(),version:o.payouts.length+1,state:'review',voters,votes:{},lines,disputes,total,
+      surplus:settlements(o).shgAllocation-actualRawCost(s,o)-q.cost.other-total});
+    for (const voter of voters) tell(s,voter,'Payout proposal open for review','/workspace/orders/'+o.id);
+    internal('Payout proposal published',String(o.payouts.length));
+  };
   switch (a.action) {
     case 'invite': {
       leaderOnly();
       changePlan();
-      for (const invitation of o.invitations) if (invitation.state==='pending') invitation.state='withdrawn';
-      const report=plan(s,o,'preliminary');
+      const report=plan(s,o,'preliminary',{remaining:true});
       let sent=0;
       for (const c of report.candidates) {
         const units=Math.min(c.units,room(o,c.stage));
@@ -80,7 +88,7 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
     case 'respond': {
       memberOnly();
       const i=o.invitations.find(x=>x.id===a.invitationId&&x.memberId===actor.id);
-      requireThat(i&&i.state==='pending'&&i.expires>now()&&o.status==='inviting','Invitation unavailable.',404);
+      requireThat(i&&i.state==='pending'&&i.expires>now()&&(i.fromTaskId?o.status==='production'&&!activePending(o):o.status==='inviting'),'Invitation unavailable.',404);
       if (a.response==='counter') requireThat(a.units&&a.units<i.units,'Counteroffer must be smaller than the invitation.');
       i.state=a.response;
       i.counter=a.response==='counter'?a.units:undefined;
@@ -145,7 +153,7 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
       break;
     }
     case 'close': {
-      requireThat((buyer||leader)&&!closed(o)&&!o.payments.length,'Close an open unpaid request. Use refund review after checkout begins.');
+      requireThat((buyer||leader)&&!closed(o)&&!o.payments.some(p=>p.paid||p.adapter==='razorpay_test'),'Close an unpaid request, or reconcile a gateway checkout before cancelling.');
       const q=quoteOf(o); if(q) q.state='rejected';
       for (const i of o.invitations) if (['pending','accepted','counter'].includes(i.state)) i.state='withdrawn';
       o.status=buyer?'cancelled':'declined'; record(buyer?'Request cancelled':'Request declined',a.reason,buyer?group.leaderId:o.buyerId);
@@ -154,13 +162,15 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
     case 'issue':
     case 'returnMaterial': {
       leaderOnly();
-      requireThat(o.status==='production','Production must be funded and active.');
+      requireThat(o.status==='production'&&!activePending(o),'Production must be funded, active and outside refund review.');
       const bom=o.product.materials.find(m=>m.materialId===a.materialId), material=s.materials.find(m=>m.id===a.materialId&&m.groupId===o.groupId);
       requireThat(bom&&material,'Material is absent from this order.',404);
       const used=o.materialIssued[a.materialId]??0;
       const delta=a.action==='issue'?a.quantity:-a.quantity;
       const available=inventory(s,o.groupId,o.id).find(m=>m.id===material.id)!.available;
-      requireThat(used+delta>=0&&used+delta<=bom.quantity*o.quantity&&available>=delta,'Inventory or order quantity would be exceeded.');
+      const scrapped=o.batches.filter(b=>b.stage===0).reduce((n,b)=>n+b.rejected,0);
+      const consumed=bom.quantity*attempted(o,0);
+      requireThat(used+delta>=consumed&&used+delta<=bom.quantity*(o.quantity+scrapped)&&available>=delta,'Only unconsumed stock can be returned, and issues must cover documented order demand.');
       material.stock-=delta; o.materialIssued[material.id]=used+delta;
       s.movements.push({id:id(),materialId:material.id,groupId:o.groupId,orderId:o.id,quantity:a.quantity,kind:delta>0?'issue':'return',time:now(),note:a.note});
       internal(delta>0?'Materials issued':'Materials returned',material.name+' · '+a.quantity);
@@ -175,10 +185,17 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
       requireThat(t.version===a.version,'This task changed. Refresh and review your draft before sending it again.');
       requireThat((a.units>0||a.blocker.length>0)&&t.done+a.units<=t.units,'Enter a progress quantity within the task or a blocker.');
       if(a.units) {
-        const prior = t.stage===0 ? o.quantity : o.batches.filter(b=>b.stage===t.stage-1).reduce((n,b)=>n+b.accepted,0);
-        const worked=o.tasks.filter(x=>x.stage===t.stage).reduce((n,x)=>n+x.done,0);
-        requireThat(worked+a.units<=prior,'The prior stage has insufficient accepted output.');
-        requireThat(t.stage!==0||o.product.materials.every(b=>(o.materialIssued[b.materialId]??0)>=b.quantity*(worked+a.units)),'Ask the leader to issue enough materials for these units.');
+        const worked=attempted(o,t.stage);
+        if(t.stage>0) {
+          const prior=o.batches.filter(b=>b.stage===t.stage-1).reduce((n,b)=>n+b.accepted,0);
+          requireThat(worked+a.units<=prior,'The prior stage has insufficient unused accepted output. Review the shortage with the leader.');
+        } else {
+          requireThat(o.product.materials.every(b=>(o.materialIssued[b.materialId]??0)>=b.quantity*(worked+a.units)),'Ask the leader to issue enough materials for these units.');
+          for (const b of o.product.materials) {
+            const material=s.materials.find(m=>m.id===b.materialId&&m.groupId===o.groupId)!;
+            s.movements.push({id:id(),materialId:b.materialId,groupId:o.groupId,orderId:o.id,quantity:b.quantity*a.units,kind:'consume',time:now(),note:t.id,unitCost:material.price});
+          }
+        }
         o.batches.push({id:id(),taskId:t.id,stage:t.stage,quantity:a.units,accepted:0,pending:a.units,rework:0,rejected:0,collected:0,inspections:[],time:now(),note:a.note});
       }
       t.done+=a.units; t.version++; t.blocker=a.blocker;
@@ -187,13 +204,82 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
       if(a.blocker) tell(s,group.leaderId,'Production blocker reported','/workspace/orders/'+o.id);
       break;
     }
+    case 'submitRework': {
+      memberOnly();
+      if(s.sync.some(x=>x.actor===actor.id&&x.key===a.syncKey)) return {duplicate:true};
+      const b=batchFor(o,a.batchId);
+      requireThat(o.status==='production'&&!activePending(o)&&o.tasks.some(t=>t.id===b.taskId&&t.memberId===actor.id),'Rework batch unavailable.',404);
+      requireThat(a.units<=b.rework-(b.reworkSubmitted??0),'Quantity exceeds the rework still due.');
+      b.reworkSubmitted=(b.reworkSubmitted??0)+a.units;
+      (b.reworkLog??=[]).push({id:id(),time:now(),units:a.units,note:a.note});
+      s.sync.push({actor:actor.id,key:a.syncKey});
+      internal('Member submitted physical rework',b.id+' · '+a.units);
+      tell(s,group.leaderId,'Reworked batch ready for inspection','/workspace/orders/'+o.id);
+      break;
+    }
+    case 'requestHandoff': {
+      memberOnly();
+      const task=o.tasks.find(t=>t.id===a.taskId&&t.memberId===actor.id);
+      requireThat(o.status==='production'&&!activePending(o)&&task,'Active task unavailable.',404);
+      requireThat(a.units<=task.units-task.done,'Only unstarted units can be offered for handoff.');
+      for(const i of o.invitations) if(i.fromTaskId===task.id&&!i.activatedTaskId&&['pending','accepted','counter'].includes(i.state))i.state='withdrawn';
+      task.handoff={units:a.units,reason:a.reason};
+      internal('Member requested a work handoff',task.id+' · '+a.units);
+      tell(s,group.leaderId,'Work handoff needs review','/workspace/orders/'+o.id);
+      break;
+    }
+    case 'inviteReplacement':
+    case 'approveReplacement': {
+      leaderOnly();
+      requireThat(o.status==='production'&&!activePending(o),'A funded production order is required.');
+      const prior=a.action==='approveReplacement'?o.invitations.find(i=>i.id===a.invitationId&&i.fromTaskId&&i.state==='accepted'&&i.expires>now()&&!i.activatedTaskId):undefined;
+      requireThat(a.action==='inviteReplacement'||prior,'A replacement must consent before assignment.');
+      const task=o.tasks.find(t=>t.id===(a.action==='inviteReplacement'?a.taskId:prior!.fromTaskId));
+      const {memberId,units,start,end}=a.action==='inviteReplacement'?a:prior!;
+      requireThat(task?.handoff&&units<=task.handoff.units&&units<=task.units-task.done&&memberId!==task.memberId,'The original handoff is unavailable or the work is already started.');
+      const worker=s.users.find(u=>u.id===memberId&&u.role==='member'&&u.groupId===o.groupId);
+      const stage=o.product.stages[task.stage];
+      requireThat(worker&&worker.skills.includes(stage.skill)&&group.verified[memberId]?.includes(stage.skill)&&(!stage.equipment||group.equipment.includes(stage.equipment)),'Choose a qualified member with required resources.');
+      requireThat(start>=indiaDay()&&start<=end&&end<=o.date&&end<=inDays(start,90),'Keep replacement dates within the delivery window.');
+      const overlaps=(entry:{memberId:string;start:string;end:string})=>entry.memberId===memberId&&entry.start<=end&&entry.end>=start;
+      const competing=s.orders.filter(x=>x.groupId===o.groupId&&!closed(x));
+      requireThat(!competing.some(x=>x.tasks.some(t=>t.done<t.units&&overlaps(t))||
+        (x.id!==o.id&&x.invitations.some(i=>heldQuote(x)?.invitations.includes(i.id)&&overlaps(i)))),
+        'The proposed member has other work during these dates.');
+      let capacity=0;
+      for(let day=start;day<=end;day=inDays(day,1)) if(worker.days.includes(new Date(day+'T00:00:00Z').getUTCDay())) capacity+=worker.hours*stage.perHour;
+      requireThat(units<=capacity,'Replacement work exceeds available capacity.');
+      if(a.action==='inviteReplacement') {
+        const counter=o.invitations.find(i=>i.fromTaskId===task.id&&i.memberId===memberId&&i.state==='counter'&&i.expires>now());
+        requireThat(!counter||units<=counter.counter!,'Respect the member’s counteroffer.');
+        requireThat(!o.invitations.some(i=>i.fromTaskId===task.id&&i.expires>now()&&!i.activatedTaskId&&['accepted','pending'].includes(i.state)),'A replacement invitation is already active for this task.');
+        if(counter)counter.state='withdrawn';
+        newInvitation(s,o,{memberId,stage:task.stage,units,start,end,rate:task.rate,fromTaskId:task.id});
+        internal('Replacement invitation sent',task.id+' · '+units);
+      } else {
+        const replacement={id:id(),stage:task.stage,memberId,units,done:0,version:0,rate:task.rate,start,end,blocker:''};
+        o.tasks.push(replacement);
+        prior!.activatedTaskId=replacement.id;
+        task.units-=units;task.version++;
+        task.handoff.units-=units;
+        if(task.handoff.units===0)delete task.handoff;
+        internal('Consented work replacement activated',task.id+' → '+replacement.id+' · '+units);
+        tell(s,memberId,'Replacement work is active','/workspace/orders/'+o.id);
+        tell(s,task.memberId,'Your requested work handoff was approved','/workspace/orders/'+o.id);
+      }
+      break;
+    }
     case 'inspect': {
       requireThat(leader||(member&&group.qcDelegates.includes(actor.id)),'Quality review requires delegation.',403);
-      requireThat(o.status==='production','Only active production is eligible for inspection.');
+      requireThat(o.status==='production'&&!activePending(o),'Only active production outside refund review is eligible for inspection.');
       const b=batchFor(o,a.batchId);
       requireThat(o.tasks.find(t=>t.id===b.taskId)?.memberId!==actor.id,'A separate reviewer must inspect the batch.');
       const total=a.accepted+a.rework+a.rejected, source = a.source==='initial'?'pending':'rework';
       requireThat(total>0&&total<=b[source],'Inspection totals exceed the available units.');
+      if(a.source==='rework') {
+        requireThat(total<=(b.reworkSubmitted??0),'Wait for the assigned member to submit the reworked units.');
+        b.reworkSubmitted=(b.reworkSubmitted??0)-total;
+      }
       requireThat((a.rework+a.rejected===0||a.defect.length>0)&&o.product.checklist.every(c=>a.checks.includes(c)),'Complete the physical checklist and describe defects when present.');
       b[source]-=total; b.accepted+=a.accepted; b.rework+=a.rework; b.rejected+=a.rejected;
       b.inspections.push({...a,id:id(),reviewer:actor.id,time:now()});
@@ -213,7 +299,24 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
     case 'dispatch': {
       leaderOnly(); const q=quoteOf(o);
       requireThat(o.status==='ready'&&isReady(o)&&q&&netPaid(o)===q.cost.buyerTotal&&!activePending(o),'Dispatch requires exact accepted and collected units, full verified payment and no refund review.');
+      requireThat(!o.deliveryProposals?.some(d=>d.state==='pending'),'Resolve the proposed delivery change before dispatch.');
       o.tracking={carrier:a.carrier,code:a.code}; o.status='dispatched'; record('Dispatched via external courier','',o.buyerId); break;
+    }
+    case 'proposeDelivery': {
+      leaderOnly();
+      requireThat(['production','ready'].includes(o.status)&&!activePending(o)&&a.date>o.date&&a.date>indiaDay(),'Choose a later delivery date for an active order.');
+      for(const d of o.deliveryProposals??[]) if(d.state==='pending') d.state='superseded';
+      (o.deliveryProposals??=[]).push({id:id(),date:a.date,reason:a.reason,state:'pending'});
+      record('Delivery change proposed',a.date,o.buyerId); break;
+    }
+    case 'respondDelivery': {
+      buyerOnly();
+      const d=o.deliveryProposals?.find(p=>p.id===a.proposalId&&p.state==='pending');
+      requireThat(d&&['production','ready'].includes(o.status)&&!activePending(o),'Delivery proposal unavailable.');
+      d.state=a.approve?'accepted':'declined';
+      const before=o.date;
+      if(a.approve) {requireThat(d.date>indiaDay(),'The proposed date has passed. Request a new date.');o.date=d.date;}
+      record(a.approve?'Delivery change accepted':'Delivery change declined',before+' → '+o.date,group.leaderId);break;
     }
     case 'delivery': {
       buyerOnly();
@@ -241,6 +344,18 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
       requireThat(c&&!currentPayout(o),'Contribution unavailable for verification.');
       c.verified=true; internal('Contribution verified',c.id); break;
     }
+    case 'correctContribution': {
+      leaderOnly();
+      const c=o.contributions.find(c=>c.id===a.contributionId);
+      const p=currentPayout(o);
+      requireThat(c&&!o.batches.some(b=>b.inspections.some(i=>i.id===c.source))&&(!p||p.state==='review'),'Only support contributions before approval can be corrected here.');
+      const before=c.units+' × '+c.rate;
+      c.units=a.units;c.rate=a.rate;
+      internal('Support contribution corrected',c.id+' · '+before+' → '+c.units+' × '+c.rate+' · '+a.reason);
+      tell(s,c.memberId,'Support contribution corrected','/workspace/orders/'+o.id);
+      if(p)publishPayout(p.voters,{...p.disputes});
+      break;
+    }
     case 'payout': {
       leaderOnly(); requireThat(o.status==='completed'&&!activePending(o),'Complete and reconcile the order first.');
       const old=currentPayout(o);
@@ -249,13 +364,7 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
       requireThat(o.contributions.length&&o.contributions.every(c=>c.verified),'Verify contributions before opening a payout review.');
       const voters=[actor.id,...s.users.filter(u=>u.groupId===o.groupId&&u.role==='member').map(u=>u.id)];
       requireThat(voters.length>=2,'Group approval needs a leader and at least one member.');
-      const lines:Record<string,number>={};
-      for (const c of o.contributions) lines[c.memberId]=(lines[c.memberId]??0)+c.units*c.rate;
-      const total=Object.values(lines).reduce((n,x)=>n+x,0), q=quoteOf(o)!;
-      o.payouts.push({id:id(),version:o.payouts.length+1,state:'review',voters,votes:{},lines,disputes:{},total,
-        surplus:settlements(o).shgAllocation-q.cost.raw-q.cost.other-total});
-      for (const voter of voters) tell(s,voter,'Payout proposal open for review','/workspace/orders/'+o.id);
-      internal('Payout proposal published',String(o.payouts.length)); break;
+      publishPayout(voters); break;
     }
     case 'vote':
     case 'dispute':
@@ -278,8 +387,12 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
         memberOnly(); p.disputes[actor.id]=a.reason; internal('Payout dispute raised',p.id);
       } else {
         leaderOnly(); requireThat(p.disputes[a.memberId],'Dispute not found.');
-        delete p.disputes[a.memberId]; p.votes={}; internal('Payout dispute resolution logged',a.note);
+        const disputes={...p.disputes};
+        delete disputes[a.memberId];
+        internal('Payout dispute resolution logged',a.note);
         tell(s,a.memberId,'Payout dispute response recorded','/workspace/orders/'+o.id);
+        publishPayout(p.voters,disputes);
+        break;
       }
       const yes=Object.values(p.votes).filter(Boolean).length;
       if(p.votes[group.leaderId]&&yes>=Math.max(2,Math.floor(p.voters.length/2)+1)&&!Object.keys(p.disputes).length) {
@@ -293,8 +406,15 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
     }
     case 'refundApprove': {
       leaderOnly();
-      const refund=o.refunds.find(r=>r.id===a.refundId&&r.state==='requested');
-      requireThat(refund&&a.amount+a.incurred<=netPaid(o),'Enter an agreed amount within captured funds.');
+      const refund=o.refunds.find(r=>r.id===a.refundId&&(r.state==='requested'||(r.reviewPaymentId&&r.state==='declined')));
+      requireThat(refund,'Refund request unavailable.');
+      if(refund.reviewPaymentId) {
+        requireThat(a.amount===refund.capturedAmount&&a.incurred===0,'Reconciliation requires a full return of the unallocated capture.');
+        Object.assign(refund,{amount:a.amount,incurred:a.incurred,resolution:a.notes,state:'requested'});
+        record('Refund terms offered','',o.buyerId);
+        break;
+      }
+      requireThat(a.amount+a.incurred<=netPaid(o),'Enter an agreed amount within captured funds.');
       const preproduction=o.tasks.every(t=>t.done===0)&&Object.values(o.materialIssued).every(n=>n===0);
       requireThat(!preproduction||a.amount===netPaid(o),'Prototype orders without production receive a full refund.');
       Object.assign(refund,{amount:a.amount,incurred:a.incurred,resolution:a.notes});
@@ -303,7 +423,7 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
     case 'refundConsent': {
       buyerOnly();
       const refund=o.refunds.find(r=>r.id===a.refundId&&r.state==='requested');
-      requireThat(refund?.amount,'No refund terms are available.');
+      requireThat(refund?.amount&&refund.resolution,'No refund terms are available.');
       refund.state=a.approve?'approved':'declined';
       record(a.approve?'Refund terms accepted':'Refund terms rejected','',group.leaderId); break;
     }
@@ -318,7 +438,7 @@ export function capture(s: State, o: Order, p: Payment, external: string) {
   requireThat(q?.id===p.quoteId&&q.state==='accepted'&&!activePending(o),'Capture requires a valid accepted quote.');
   requireThat(p.step==='balance' ? o.status==='ready'&&isReady(o) : o.status==='accepted', 'Payment step is unavailable.');
   requireThat(p.step==='balance'||q.expires>=now(),'Quote expired. Captures require manual reconciliation.');
-  requireThat(!o.payments.some(x=>x.step===p.step&&x.paid)&&netPaid(o)+p.amount<=q.cost.buyerTotal,'Duplicate installment or overpayment.');
+  requireThat(!o.payments.some(x=>x.step===p.step&&x.paid&&!x.review)&&netPaid(o)+p.amount<=q.cost.buyerTotal,'Duplicate installment or overpayment.');
   p.paid=now(); p.externalPayment=external;
   if (p.step!=='balance') {
     o.status='production';

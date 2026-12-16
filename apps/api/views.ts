@@ -1,5 +1,6 @@
 import type { Cost, Order, Profile, State } from '../../packages/shared/model.ts';
-import { activePending, catalog, currentPayout, finalAccepted, finalCollected, inventory, isReady, netPaid, orderFor, plan, price, profile, publicGroup, quality, quoteOf, settlements } from './rules.ts';
+import { paymentConfig } from './payments.ts';
+import { activePending, actualRawCost, catalog, currentPayout, finalAccepted, finalCollected, inventory, isReady, netPaid, orderFor, plan, price, profile, publicGroup, quality, reservedCapital, settlements } from './rules.ts';
 
 export function summary(o:Order) {
   return {id:o.id,product:o.product.name,productId:o.productId,groupId:o.groupId,date:o.date,quantity:o.quantity,status:o.status,
@@ -18,13 +19,14 @@ export function earnings(s:State, actor:Profile) {
 export function workspace(s:State,actor:Profile) {
   const group=s.groups.find(g=>g.id===actor.groupId);
   const orders=s.orders.filter(o=>actor.role==='buyer'?o.buyerId===actor.id:actor.role==='leader'?o.groupId===actor.groupId:actor.groupId===o.groupId&&(
-    o.invitations.some(i=>i.memberId===actor.id)||o.contributions.some(c=>c.memberId===actor.id)||o.payouts.some(p=>p.voters.includes(actor.id))||group?.qcDelegates.includes(actor.id)));
+    o.invitations.some(i=>i.memberId===actor.id)||o.tasks.some(t=>t.memberId===actor.id)||o.contributions.some(c=>c.memberId===actor.id)||o.payouts.some(p=>p.voters.includes(actor.id))||group?.qcDelegates.includes(actor.id)));
   const base={leader:undefined,member:undefined,orders:orders.map(summary),notifications:s.notifications.filter(n=>n.to===actor.id).toReversed().slice(0,80),
     groups:s.groups.map(publicGroup),group:group?publicGroup(group):null,earnings:actor.role==='member'?earnings(s,actor):[]};
   if(actor.role==='leader'&&group) {
     return {...base,leader:{group,members:s.users.filter(u=>u.role==='member'&&u.groupId===group.id).map(profile),
       applications:s.applications.filter(x=>x.groupId===group.id).map(a=>({ ...a, applicant:profile(s.users.find(u=>u.id===a.memberId)!) })),
       products:s.products.filter(p=>p.groupId===group.id), inventory:inventory(s,group.id), quality:quality(orders),
+      reservedCapital:reservedCapital(s,group.id),
       finance:orders.map(o=>({id:o.id,...settlements(o)})),audit:s.audit.filter(a=>a.groupId===group.id).slice(-150).reverse(),
       movements:s.movements.filter(x=>x.groupId===group.id).toReversed().slice(0,100)}};
   }
@@ -42,25 +44,28 @@ export function orderView(s:State,actor:Profile,key:string) {
   const common={leader:undefined,buyer:undefined,member:undefined,...summary(o),group:publicGroup(g),timeline:o.timeline.filter(t=>!['Work invitations sent'].includes(t.event)), checkoutReady:isReady(o)};
   if(actor.role==='leader') {
     return {...common,leader:{order:o,feasibility:plan(s,o,o.status==='production'?'rolling':o.status==='inviting'?'confirmed':'preliminary'),
-      price:price(s,o,o.product.price*o.quantity),finance:settlements(o),quality:quality([o]),inventory:inventory(s,o.groupId,o.id),
+      recommendations: ['requested','planning','inviting','quoted'].includes(o.status)?plan(s,o,'preliminary',{remaining:true}).candidates:[],
+      price:price(s,o,o.product.price*o.quantity),finance:settlements(o),actualRaw:actualRawCost(s,o),quality:quality([o]),inventory:inventory(s,o.groupId,o.id),
       workers:s.users.filter(u=>u.role==='member'&&u.groupId===g.id).map(u=>({id:u.id,name:u.name,verified:g.verified[u.id]??[]}))}};
   }
   if(actor.role==='buyer') return {...common,buyer:{address:o.address,custom:o.custom,note:o.note,budget:o.budget,quotes:o.quotes.map(clientQuote),
-    paid:netPaid(o),payments:o.payments.filter(p=>p.paid).map(({id,amount,step,paid,adapter})=>({id,amount,step,paid,adapter})),
-    refunds:o.refunds,refundInReview:activePending(o)}};
+    paid:netPaid(o),payments:o.payments.filter(p=>p.paid).map(({id,amount,step,paid,adapter,review})=>({id,amount,step,paid,adapter,review:!!review})),
+    refunds:o.refunds,refundInReview:activePending(o),paymentAdapter:paymentConfig(),deliveryProposals:o.deliveryProposals??[],
+    gatewayPending:o.payments.some(p=>p.adapter==='razorpay_test'&&!p.paid)}};
   const payout=currentPayout(o), tasks=o.tasks.filter(t=>t.memberId===actor.id), ownTaskIds=new Set(tasks.map(t=>t.id));
   const canQC=g.qcDelegates.includes(actor.id);
-  return {...common, timeline:common.timeline.map(({event,time,note:undefined})=>({event,time,note:undefined})), member:{
+  return {...common, timeline:common.timeline.map(({event,time})=>({event,time,note:undefined})), member:{
     stages:o.product.stages.map(p=>p.name),invitations:o.invitations.filter(i=>i.memberId===actor.id),tasks,
     batches:o.batches.filter(b=>ownTaskIds.has(b.taskId)||canQC).map(b=>canQC?b:({...b,inspections:b.inspections.map(({reviewer:_,...i})=>i)})),
     contributions:o.contributions.filter(c=>c.memberId===actor.id), checklists:canQC?o.product.checklist:undefined,
+    quality:quality([o],actor.id),
     payout:payout?.voters.includes(actor.id)?{id:payout.id,version:payout.version,state:payout.state,voters:payout.voters.length,
       approvals:Object.values(payout.votes).filter(Boolean).length,voted:payout.votes[actor.id],own:payout.lines[actor.id]??0,total:payout.total,
       dispute:payout.disputes[actor.id],disputed:Object.keys(payout.disputes).length>0}:undefined,
   }};
 }
 export function findListings(s:State, query:string, quantity=0, location='', budget=0) {
-  const words=query.toLowerCase().split(/[^\p{L}]+/u).filter(w=>w.length>2);
+  const words=query.toLowerCase().split(/[^\p{L}\p{M}]+/u).filter(w=>w.length>2);
   const equivalents:Record<string,string[]>={bag:['tote','jute'],bags:['tote','jute'],gift:['gifts','candle'],cloth:['linen','cotton'],जूट:['jute'],बैग:['tote','jute'],मोमबत्ती:['candle']};
   const rows=catalog(s).filter(p=>!location||p.group.location.toLowerCase().includes(location.toLowerCase()))
     .map(p=>{

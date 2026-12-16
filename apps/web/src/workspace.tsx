@@ -11,6 +11,7 @@ import { Area, Badge, Brand, Button, Choice, Empty, ErrorText, Field, Form, Go, 
 import { Assistant, clearDrafts } from './voice.tsx';
 import { Inventory, ManageCatalog, ManageGroup } from './leader.tsx';
 import { OrderPage } from './order.tsx';
+import { forgetOfflineMember, rememberOfflineMember } from './offline.tsx';
 
 export type Desk=ReturnType<typeof workspace>;
 export type WorkProps={data:Desk;user:Profile;reload:()=>Promise<void>;setUser:(p:Profile)=>void};
@@ -26,11 +27,15 @@ export function Workspace({user,setUser}:{user:Profile;setUser:(p:Profile|null)=
   useEffect(()=>{
     if(user.role==='member'&&data&&data.group?.id!==user.groupId) setUser({...user,groupId:data.group?.id});
   },[data?.group?.id,user.id,user.groupId]);
+  useEffect(()=>{
+    if(user.role!=='member')return;
+    if(user.groupId)rememberOfflineMember(user.id);else forgetOfflineMember();
+  },[user.id,user.groupId,user.role]);
   const nav=user.role==='buyer'?buyerNav:user.role==='leader'?leaderNav:memberNav;
   const visibleNav=nav.filter(([_,path])=>user.role!=='member'||user.groupId||!['orders','earnings'].includes(path));
   const route=(path:string)=>path.startsWith('/')?path:'/workspace'+(path?'/'+path:'');
   const unread=data?.notifications.filter(n=>!n.read).length??0;
-  async function logout(){try{await api('/auth/logout',{});clearDrafts(user.id);setUser(null);go('/signin')}catch(e){setExitError(err(e))}}
+  async function logout(){try{await api('/auth/logout',{});clearDrafts(user.id);forgetOfflineMember();setUser(null);go('/signin')}catch(e){setExitError(err(e))}}
   const children=data?{data,user,reload,setUser}:undefined;
   return <div className={'workspace '+user.role}><header className="desk-header"><div className="desk-brand"><Brand/><Badge>Demo</Badge></div>
     <div className="desk-top-actions"><LanguageToggle/><NavLink className="icon-button" to="/workspace/assistant" aria-label={t('Assistant')}><Sparkles size={20}/></NavLink>
@@ -120,9 +125,10 @@ function Earnings({data,user}:WorkProps){
 }
 function ProductionChart({orders}:{orders:Desk['orders']}){return orders.length?<div className="chart">{orders.slice(0,8).map(o=><div key={o.id}><div><Link to={'/workspace/orders/'+o.id}>{o.product}</Link><span>{o.produced} / {o.quantity} accepted</span></div><progress value={o.produced} max={o.quantity} aria-label={'Accepted units for '+o.product}/></div>)}</div>:<Empty>No open production orders.</Empty>}
 function Twin({data}:WorkProps){const l=data.leader;if(!l)return <Empty/>;return <><PageTitle name="Digital Twin" description="Operational model derived from current group records."/>
-  <div className="metrics"><Metric name="Working capital" value={money(l.group.capital)}/><Metric name="Verified workers" value={Object.values(l.group.verified).filter(x=>x.length).length}/><Metric name="Material types" value={l.inventory.length}/></div>
+  <div className="metrics"><Metric name="Working capital" value={money(l.group.capital)}/><Metric name="Capital committed" value={money(l.reservedCapital)}/><Metric name="Verified workers" value={Object.values(l.group.verified).filter(x=>x.length).length}/></div>
   <Panel title="Capacity and resources"><div className="list-row"><strong>Equipment</strong><span>{l.group.equipment.join(', ')||'Missing equipment records'}</span></div>{l.members.map(m=><div className="list-row" key={m.id}><strong>{m.name}</strong><span>{m.hours} hours/day · {(l.group.verified[m.id]??[]).join(', ')||'Verification pending'}</span></div>)}</Panel>
-  <Panel title="Materials available">{l.inventory.map(m=><div className="list-row" key={m.id}><strong>{m.name}</strong><span>{m.available} {m.unit} · {m.reserved} reserved</span></div>)}</Panel>
+  <Panel title="Materials available">{l.inventory.map(m=><div className="list-row" key={m.id}><strong>{m.name}</strong><span>{m.available} {m.unit} · {m.reserved} reserved</span></div>)}
+    {l.movements.filter(m=>m.kind==='planned'&&m.expected).map(m=><div className="list-row" key={m.id}><strong>{l.inventory.find(i=>i.id===m.materialId)?.name} · Procurement</strong><span>{m.quantity} expected on {m.expected}</span></div>)}</Panel>
   <Panel title="Production Guardian"><ProductionChart orders={data.orders}/></Panel><Panel title="Physical QC insights"><p>{l.quality.observations} inspections · {l.quality.firstUnits} first-pass units</p><p>{l.quality.firstPass===null?'First-pass rate unavailable.':Math.round(l.quality.firstPass*100)+'% accepted on first pass'}</p><p>{l.quality.suggestion}</p></Panel></>}
 function Financials({data}:WorkProps){const l=data.leader;if(!l)return <Empty/>;return <><PageTitle name="Financials" description="Test collections and simulated SHG allocation."/><Panel title="Order reconciliation">
   {l.finance.map(f=><div key={f.id} className="record"><Link className="text-link" to={'/workspace/orders/'+f.id}>{data.orders.find(o=>o.id===f.id)?.product}</Link><dl className="details">{Object.entries(f).filter(([name])=>name!=='id').map(([name,value])=><div key={name}><dt>{name.replace(/[A-Z]/g,s=>' '+s.toLowerCase())}</dt><dd>{money(Number(value))}</dd></div>)}</dl></div>)}</Panel></>}

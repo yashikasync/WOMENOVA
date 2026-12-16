@@ -11,7 +11,7 @@ import { assistant, assistantBody } from './assistant.ts';
 import { actionBody, cost, count, day, groupBody, key, loginBody, materialBody, orderBody, productBody, profileBody, registerBody, text, zero } from './contracts.ts';
 import { digest, encodePassword, token, verifiesPassword } from './crypto.ts';
 import { checkout, paymentConfig, processRefund, proofBody, reconcile, verify, webhook } from './payments.ts';
-import { catalog, event, id, inventory, log, now, orderFor, ownGroup, plan, price, Problem, profile, publicGroup, requireThat, tell } from './rules.ts';
+import { catalog, event, id, inventory, log, now, orderFor, ownGroup, plan, price, Problem, profile, publicGroup, requireThat, reservedCapital, tell } from './rules.ts';
 import { findListings, orderView, workspace } from './views.ts';
 import { mutateOrder } from './workflow.ts';
 import { indiaDay } from '../../packages/shared/model.ts';
@@ -69,7 +69,7 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean}) {
   });
   api.get('/catalog',(async(q,r)=>{
     const filter=z.object({q:z.string().max(180).default(''),category:z.string().max(100).default(''),location:z.string().max(100).default(''),max:z.coerce.number().min(0).max(10000000).default(0)}).parse(q.query);
-    r.json(await store.read(s=>({groups:s.groups.map(publicGroup),products:catalog(s).filter(p=>
+    r.json(await store.read(s=>({groups:s.groups.map(publicGroup),categories:[...new Set(catalog(s).map(p=>p.category))].sort(),products:catalog(s).filter(p=>
       (!filter.q||[p.name,p.description,p.group.name,p.category].join(' ').toLowerCase().includes(filter.q.toLowerCase()))&&
       (!filter.category||p.category===filter.category)&&(!filter.location||p.group.location.toLowerCase().includes(filter.location.toLowerCase()))&&(!filter.max||p.price<=filter.max*100))})));
   }));
@@ -141,8 +141,18 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean}) {
       return profile(user);
     }));
   });
+  api.post('/profile/language',async(q,r)=>{
+    const { language }=z.object({language:z.enum(['en','hi'])}).parse(q.body);
+    r.json(await store.write(s=>{
+      const actor=access(s,q), user=s.users.find(u=>u.id===actor.id)!;
+      user.language=language;
+      return {language};
+    }));
+  });
   api.post('/groups/profile',async(q,r)=>{const data=groupBody.parse(q.body);r.json(await store.write(s=>{
-    const actor=access(s,q),group=ownGroup(s,actor);Object.assign(group,data);
+    const actor=access(s,q),group=ownGroup(s,actor);
+    requireThat(data.capital>=reservedCapital(s,group.id),'Working capital cannot be reduced below active quote commitments.');
+    Object.assign(group,data);
     log(s,actor.id,'Group profile updated','',group.id);return group;
   }))});
   api.post('/groups/new-code',async(q,r)=>r.json(await store.write(s=>{
@@ -323,7 +333,8 @@ if(process.argv[1]?.endsWith('main.ts')) {
   if(path) await mkdir(resolve('.data'),{recursive:true});
   const store=await createStore({url:process.env.DATABASE_URL,path,seedDemo:process.env.DEMO_SEED!=='false'});
   const port=Number(process.env.PORT??4173);
-  const listener=buildApp(store,{demo,static:true}).listen(port,'0.0.0.0',()=>console.log('WOMENOVA listening on port '+port));
+  const host=process.env.APP_HOST??(secure()?'0.0.0.0':'127.0.0.1');
+  const listener=buildApp(store,{demo,static:true}).listen(port,host,()=>console.log('WOMENOVA listening on port '+port));
   const stop=()=>listener.close(()=>{void store.close().then(()=>process.exit(0))});
   process.on('SIGINT',stop);process.on('SIGTERM',stop);
 }

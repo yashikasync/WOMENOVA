@@ -1,6 +1,6 @@
 # Public demo deployment
 
-**Deployment status — awaiting an authorized hosting session.** The repository contains a Render Blueprint. Until the service is deployed and smoke-tested, use the localhost address for the local demo.
+**Deployment status — release held.** The Render account is available and the repository contains a Blueprint. Close the outstanding implementation and provider acceptance items in the functionality audit before publishing a public service.
 
 ## Initial account setup
 

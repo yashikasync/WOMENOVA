@@ -25,20 +25,22 @@ export type Application = { id: string; groupId: string; memberId: string; statu
 export type Invitation = {
   id: string; memberId: string; stage: number; units: number; rate: number; start: string; end: string; expires: string;
   state: 'pending'|'accepted'|'declined'|'counter'|'withdrawn'; counter?: number;
+  fromTaskId?: string; activatedTaskId?: string;
 };
 export type Cost = {
   base: number; raw: number; direct: number; support: number; other: number; totalCost: number;
   buyerFee: number; sellerFee: number; buyerTotal: number; sellerProceeds: number; surplus: number;
   minimum: number; recommended: number; advance: number; balance: number; partial: boolean;
   cashGap: number; procurement: number; fullFunding: boolean;
+  advanceCapital?: number; fullCapital?: number; availableCapital?: number;
 };
 export type Quote = { id: string; version: number; cost: Cost; expires: string; terms: string; date: string; state: 'offered'|'accepted'|'rejected'|'superseded'; materialHold: Record<string, number>; invitations: string[]; method?: Method };
 export type Method = 'full'|'advance';
 export type Installment = 'full'|'advance'|'balance';
-export type Payment = { id: string; quoteId: string; step: Installment; amount: number; adapter: 'mock'|'razorpay_test'; externalOrder?: string; externalPayment?: string; paid?: string };
-export type Refund = { id: string; reason: string; state: 'requested'|'approved'|'processed'|'submitted'|'declined'; amount?: number; incurred?: number; resolution?: string; externalIds?: string[] };
-export type Task = { id: string; stage: number; memberId: string; units: number; done: number; version: number; rate: number; start: string; end: string; blocker: string };
-export type Batch = { id: string; taskId: string; stage: number; quantity: number; accepted: number; pending: number; rework: number; rejected: number; collected: number; inspections: Inspection[]; time: string; note: string };
+export type Payment = { id: string; quoteId: string; step: Installment; amount: number; adapter: 'mock'|'razorpay_test'; externalOrder?: string; externalPayment?: string; paid?: string; review?: string };
+export type Refund = { id: string; reason: string; state: 'requested'|'approved'|'processed'|'submitted'|'declined'; amount?: number; incurred?: number; resolution?: string; externalIds?: string[]; reviewPaymentId?: string; capturedAmount?: number };
+export type Task = { id: string; stage: number; memberId: string; units: number; done: number; version: number; rate: number; start: string; end: string; blocker: string; handoff?: {units:number;reason:string} };
+export type Batch = { id: string; taskId: string; stage: number; quantity: number; accepted: number; pending: number; rework: number; rejected: number; collected: number; inspections: Inspection[]; time: string; note: string; reworkSubmitted?: number; reworkLog?: { id: string; units: number; time: string; note: string }[] };
 export type Inspection = { id: string; reviewer: string; source: 'initial'|'rework'; accepted: number; rework: number; rejected: number; defect: string; time: string; checks: string[] };
 export type Contribution = { id: string; memberId: string; description: string; units: number; rate: number; source: string; verified: boolean };
 export type Payout = {
@@ -52,10 +54,11 @@ export type Order = {
   invitations: Invitation[]; quotes: Quote[]; payments: Payment[]; refunds: Refund[]; tasks: Task[]; batches: Batch[];
   contributions: Contribution[]; payouts: Payout[]; timeline: Timeline[]; materialIssued: Record<string, number>;
   tracking?: { carrier: string; code: string }; revenue: number;
+  deliveryProposals?: { id: string; date: string; reason: string; state: 'pending'|'accepted'|'declined'|'superseded' }[];
 };
 export type Audit = { id: string; actor: string; groupId?: string; orderId?: string; event: string; time: string; detail: string; correlation: string };
 export type Notification = { id: string; to: string; label: string; link: string; time: string; read: boolean };
-export type Movement = { id: string; materialId: string; groupId: string; orderId?: string; quantity: number; kind: 'receipt'|'issue'|'return'|'planned'; time: string; note: string; expected?: string; procurementId?: string };
+export type Movement = { id: string; materialId: string; groupId: string; orderId?: string; quantity: number; kind: 'receipt'|'issue'|'return'|'planned'|'consume'; time: string; note: string; expected?: string; procurementId?: string; unitCost?: number };
 export type State = {
   users: User[]; groups: Group[]; products: Product[]; materials: Material[]; applications: Application[];
   orders: Order[]; audit: Audit[]; notifications: Notification[]; movements: Movement[];

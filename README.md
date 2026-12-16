@@ -25,7 +25,7 @@ Each account uses **[provided in local configuration]**. All identities, groups 
 | SHG Member | member@womenova.demo |
 | Unaffiliated SHG Member | applicant@womenova.demo |
 
-See [demo walkthrough](docs/DEMO_SCRIPT.md), [implementation status](docs/IMPLEMENTATION_STATUS.md), [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [deployment](docs/DEPLOYMENT.md) and [security and rollout boundaries](docs/SECURITY_AND_LIVE_LAUNCH.md).
+See [demo walkthrough](docs/DEMO_SCRIPT.md), [functionality audit](docs/FUNCTIONALITY_AUDIT.md), [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [deployment](docs/DEPLOYMENT.md) and [security and rollout boundaries](docs/SECURITY_AND_LIVE_LAUNCH.md).
 
 ## Verification commands
 
@@ -36,4 +36,4 @@ npm.cmd run build
 npm.cmd run test:browser
 ```
 
-The browser suite uses installed Chrome and Edge and starts a separate local database. The browser harness uses port 4317. The aggregate financial report uses `npm.cmd run report`; it prints integer paise and excludes individual records.
+The browser suite uses installed Chrome and Edge and starts a separate local database. The browser harness starts an isolated in-memory database on port 4326. The API integration suite separately tests on-disk database restart persistence. The aggregate financial report uses `npm.cmd run report`; it prints integer paise and excludes individual records.

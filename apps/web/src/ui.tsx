@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, createContext, useContext } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, createContext, useContext } from 'react';
 import type { FormEvent, ReactNode, InputHTMLAttributes } from 'react';
 import { ArrowUpRight, CircleAlert, Layers3, LoaderCircle } from 'lucide-react';
 import { Link } from 'react-router';
@@ -30,6 +30,24 @@ const translations:Record<string,string>={
   'This browser can use typed input.':'इस ब्राउज़र में आप लिखकर पूछ सकते हैं।',
   'No records yet.':'अभी कोई रिकॉर्ड नहीं है।','No pending invitations.':'कोई निमंत्रण लंबित नहीं है।','No active tasks.':'अभी कोई सक्रिय काम नहीं है।',
   'No earnings recorded yet.':'अभी कमाई दर्ज नहीं हुई है।','Back to orders':'ऑर्डर पर वापस जाएँ','Details':'विवरण',
+  'Offline':'ऑफ़लाइन','Offline drafts':'ऑफ़लाइन मसौदे','Saved on this device':'इस डिवाइस पर सहेजे गए','Progress draft':'प्रगति का मसौदा',
+  'Support contribution draft':'सहायक काम का मसौदा','Clear drafts on this device':'इस डिवाइस से मसौदे हटाएँ',
+  'No offline drafts available.':'कोई ऑफ़लाइन मसौदा उपलब्ध नहीं है।','Reconnect to sign in and send your saved changes.':'साइन इन करने और सहेजे गए बदलाव भेजने के लिए इंटरनेट से जुड़ें।',
+  'Open test checkout':'परीक्षण भुगतान खोलें','Pay balance':'बाकी राशि चुकाएँ','Payment receipts':'भुगतान रसीदें',
+  'Accept quote':'मूल्य प्रस्ताव स्वीकार करें','Payment option':'भुगतान विकल्प','Buyer service fee (2%)':'खरीदार सेवा शुल्क (2%)',
+  'Base price':'मूल कीमत','Total payable':'कुल देय','Delivery commitment':'तय डिलीवरी की तारीख','Terms':'शर्तें','Paid':'भुगतान हुआ',
+  'Raw material advance':'कच्चे माल का अग्रिम','Balance after QC':'गुणवत्ता जाँच के बाद बाकी राशि','Send revision request':'संशोधन अनुरोध भेजें',
+  'Confirm delivery':'डिलीवरी की पुष्टि करें','Delivery tracking':'डिलीवरी की स्थिति','Carrier':'कूरियर कंपनी','Tracking reference':'ट्रैकिंग नंबर',
+  'Production and quality':'उत्पादन और गुणवत्ता','Units accepted after inspection':'जाँच में स्वीकृत इकाइयाँ','Units ready for dispatch':'भेजने के लिए तैयार इकाइयाँ',
+  'Delivery changes':'डिलीवरी में बदलाव','Accept new delivery date':'नई डिलीवरी तारीख स्वीकार करें','Decline new delivery date':'नई डिलीवरी तारीख अस्वीकार करें',
+  'Order support':'ऑर्डर सहायता','Cancel request':'अनुरोध रद्द करें','Open refund review':'धनवापसी की समीक्षा शुरू करें',
+  'Batches and quality checks':'बैच और गुणवत्ता जाँच','Submit completed rework':'सुधारा हुआ काम जमा करें','Reworked units':'सुधारी गई इकाइयाँ',
+  'Log support contribution':'सहायक काम दर्ज करें','Agreed task':'तय किया गया काम','Contribution reference':'योगदान का संदर्भ',
+  'Agreed rate (₹ per unit)':'तय दर (₹ प्रति इकाई)','Group total':'समूह की कुल राशि','Approvals':'स्वीकृतियाँ','Version':'संस्करण','Calendar':'काम की तारीखें',
+  'Basic details':'मूल जानकारी','Account details':'खाते की जानकारी','Generate recovery key':'खाता वापसी की कुंजी बनाएँ',
+  'Leave group':'समूह छोड़ें','Mark all read':'सभी को पढ़ा हुआ चिह्नित करें','Order timeline':'ऑर्डर की समयरेखा',
+  'Request a work handoff':'काम किसी और सदस्य को देने का अनुरोध','Send handoff request':'काम सौंपने का अनुरोध भेजें',
+  'Your quality records':'आपकी गुणवत्ता जाँच','Physical inspections':'भौतिक जाँच','First-pass acceptance':'पहली जाँच में स्वीकृति','Tasks completed on time':'समय पर पूरे हुए काम',
   'requested':'अनुरोध मिला','planning':'योजना बन रही है','inviting':'निमंत्रण भेजे गए','quoted':'मूल्य प्रस्ताव मिला','accepted':'स्वीकृत',
   'production':'उत्पादन','ready':'तैयार','dispatched':'भेजा गया','completed':'पूरा','declined':'अस्वीकृत','cancelled':'रद्द',
   'pending':'लंबित','approved':'स्वीकृत','withdrawn':'वापस लिया','closed':'बंद','review':'समीक्षा','paid':'भुगतान हुआ',
@@ -44,8 +62,14 @@ export function Go({to,children,variant='',arrow=false}:{to:string;children:Reac
 export function Badge({children,tone=''}:{children:ReactNode;tone?:string}){return <span className={'badge '+tone}>{children}</span>}
 export function Status({value}:{value:string}){const t=useL();return <Badge tone={['ready','paid','completed','approved','accepted'].includes(value)?'success':['declined','cancelled'].includes(value)?'danger':''}>{t(value.replaceAll('_',' '))}</Badge>}
 export function Field({label,...attrs}:InputHTMLAttributes<HTMLInputElement>&{label:string}){const t=useL();return <label className="field"><span>{t(label)}</span><input {...attrs}/></label>}
-export function Area({label,...attrs}:React.TextareaHTMLAttributes<HTMLTextAreaElement>&{label:string}){const t=useL();return <label className="field"><span>{t(label)}</span><textarea rows={3} {...attrs}/></label>}
-export function Choice({label,children,...attrs}:React.SelectHTMLAttributes<HTMLSelectElement>&{label:string;children:ReactNode}){const t=useL();return <label className="field"><span>{t(label)}</span><select {...attrs}>{children}</select></label>}
+export function Area({label,...attrs}:React.TextareaHTMLAttributes<HTMLTextAreaElement>&{label:string}){
+  const t=useL(),labelId=useId();
+  return <label className="field"><span id={labelId}>{t(label)}</span><textarea rows={3} {...attrs} aria-labelledby={labelId}/></label>;
+}
+export function Choice({label,children,...attrs}:React.SelectHTMLAttributes<HTMLSelectElement>&{label:string;children:ReactNode}){
+  const t=useL(),labelId=useId();
+  return <label className="field"><span id={labelId}>{t(label)}</span><select {...attrs} aria-labelledby={labelId}>{children}</select></label>;
+}
 export function Panel({title,children,sub,aside}:{title?:string;sub?:string;aside?:ReactNode;children:ReactNode}){
   const t=useL();return <section className="panel">{title&&<div className="panel-head"><div><h2>{t(title)}</h2>{sub&&<p>{t(sub)}</p>}</div>{aside}</div>}{children}</section>;
 }

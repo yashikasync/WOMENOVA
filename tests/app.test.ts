@@ -104,11 +104,19 @@ test('500-unit advance, progress replay, QC, balance, dispatch and group payout'
   }
   const made=(await leader.call<LeaderView>(orderPath)).leader.order;
   assert.equal(made.batches.reduce((n,b)=>n+b.quantity,0),500);
+  await action(leader,'returnMaterial',{materialId:'mat-gulmohar',quantity:1,note:'Already consumed'},409);
+  const workerClients=new Map();
+  for (const worker of workers) workerClients.set((await worker.call<{id:string}>('/auth/me')).id,worker);
   for(const [index,b] of made.batches.entries()){
     const checks=made.product.checklist;
     await action(leader,'inspect',{batchId:b.id,source:'initial',accepted:b.quantity-(index===0?2:0),rework:index===0?2:0,rejected:0,defect:index===0?'Loose stitches':'',checks});
     if(index===0){
       await action(leader,'collect',{batchId:b.id,units:b.quantity},409);
+      await action(leader,'inspect',{batchId:b.id,source:'rework',accepted:2,rework:0,rejected:0,defect:'',checks},409);
+      const worker=workerClients.get(made.tasks.find(t=>t.id===b.taskId)!.memberId);
+      const rework={batchId:b.id,units:2,note:'Handles repaired',syncKey:randomUUID()};
+      await action(worker,'submitRework',rework);
+      await action(worker,'submitRework',rework);
       await action(leader,'inspect',{batchId:b.id,source:'rework',accepted:2,rework:0,rejected:0,defect:'',checks});
     }
     await action(leader,'collect',{batchId:b.id,units:b.quantity});
@@ -165,4 +173,18 @@ test('full prepaid workflow and reconciled test refund before production',async(
   await leader.call(path+'/refunds/process',{refundId});
   const after=(await leader.call<LeaderView>(path)).leader.order;
   assert.equal(after.status,'cancelled');assert.equal(after.refunds[0].state,'processed');
+});
+test('one-time account recovery invalidates existing sessions without changing the account role',async()=>{
+  const user=new Client(),email='recovery-audit@example.test';
+  await user.call('/auth/register',{...register,email,role:'buyer'},201);
+  const token=await user.call<{key:string}>('/auth/recovery-key',{});
+  const visitor=new Client(),newPassword='NewFictionalPass!2026';
+  await visitor.call('/auth/recover',{key:token.key,password:newPassword});
+  assert.equal(await user.call('/auth/me'),null);
+  await visitor.call('/auth/recover',{key:token.key,password:'SecondInvalidAttempt!'},400);
+  await visitor.call('/auth/login',{email,password:register.password},401);
+  const recovered=await visitor.call<{role:string}>('/auth/login',{email,password:newPassword});
+  assert.equal(recovered.role,'buyer');
+  await visitor.call('/auth/logout',{});
+  assert.equal(await visitor.call('/auth/me'),null);
 });

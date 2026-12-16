@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Installment, Order, Payment, State } from '../../packages/shared/model.ts';
 import { safeEquals, sign } from './crypto.ts';
-import { activePending, event, id, isReady, netPaid, now, quoteOf, requireThat } from './rules.ts';
+import { activePending, event, feeOnNetCapture, id, isReady, netPaid, now, Problem, quoteOf, requireThat, tell } from './rules.ts';
 import { capture } from './workflow.ts';
 
 export function paymentConfig() {
@@ -22,7 +22,20 @@ const gatewayPayment=z.object({id:z.string().regex(/^pay_[a-zA-Z0-9]+$/),order_i
 function applyGateway(s:State,o:Order,p:Payment,data:unknown) {
   const parsed=gatewayPayment.safeParse(data);
   requireThat(parsed.success&&parsed.data.order_id===p.externalOrder&&parsed.data.amount===p.amount,'Expected a captured INR payment for the exact installment.');
-  capture(s,o,p,parsed.data.id);
+  if(s.orders.some(x=>x.payments.some(k=>k.externalPayment===parsed.data.id))) return;
+  try {
+    capture(s,o,p,parsed.data.id);
+  } catch(error) {
+    if(!(error instanceof Problem)||error.status!==409) throw error;
+    // The signed capture is real, but it cannot activate a stale or duplicate commitment.
+    const late = p.paid ? {...p,id:id()} : p;
+    if(late!==p)o.payments.push(late);
+    Object.assign(late,{paid:now(),externalPayment:parsed.data.id,review:error.message});
+    o.refunds.push({id:id(),reason:'Captured payment needs reconciliation. '+error.message,state:'requested',reviewPaymentId:late.id,capturedAmount:late.amount});
+    event(s,o,'payment-adapter','Gateway capture held for reconciliation','',o.buyerId);
+    const leader=s.groups.find(g=>g.id===o.groupId)?.leaderId;
+    if(leader) tell(s,leader,'Gateway capture held for reconciliation','/workspace/orders/'+o.id);
+  }
 }
 
 export async function checkout(o:Order) {
@@ -38,8 +51,8 @@ export async function checkout(o:Order) {
     step='balance';
   }
   const amount = step==='full'?q.cost.buyerTotal:step==='advance'?q.cost.advance:q.cost.balance;
-  requireThat(amount>0&&!o.payments.some(p=>p.quoteId===q.id&&p.step===step&&p.paid),'Installment already captured.');
-  let p=o.payments.find(x=>x.quoteId===q.id&&x.step===step);
+  requireThat(amount>0&&!o.payments.some(p=>p.quoteId===q.id&&p.step===step&&p.paid&&!p.review),'Installment already captured.');
+  let p=o.payments.find(x=>x.quoteId===q.id&&x.step===step&&!x.review);
   if(!p) {
     const adapter=paymentConfig();
     p={id:id(),quoteId:q.id,step,amount,adapter};
@@ -68,10 +81,9 @@ export async function verify(s:State,o:Order,proof:z.infer<typeof proofBody>) {
 }
 export async function reconcile(s:State,o:Order) {
   requireThat(paymentConfig()==='razorpay_test','Reconciliation is available with the Test Mode gateway.');
-  for(const p of o.payments.filter(p=>p.externalOrder&&!p.paid&&p.quoteId===quoteOf(o)?.id)) {
+  for(const p of o.payments.filter(p=>p.externalOrder&&!p.paid)) {
     const list=z.object({items:z.array(z.unknown())}).parse(await gateway('orders/'+p.externalOrder+'/payments'));
-    const item=list.items.find(p=>gatewayPayment.safeParse(p).success);
-    if(item) applyGateway(s,o,p,item);
+    for(const item of list.items.filter(p=>gatewayPayment.safeParse(p).success)) applyGateway(s,o,p,item);
   }
 }
 export function webhook(s:State,raw:Buffer,signature:string,eventId:string) {
@@ -89,12 +101,13 @@ export function webhook(s:State,raw:Buffer,signature:string,eventId:string) {
 }
 export async function processRefund(s:State,o:Order,refundId:string,actor:string) {
   const r=o.refunds.find(x=>x.id===refundId&&['approved','submitted'].includes(x.state));
-  requireThat(r?.amount&&r.amount<=netPaid(o),'Refund requires buyer agreement and sufficient captured funds.');
-  if(o.payments.some(p=>p.paid&&p.adapter==='razorpay_test')) {
+  requireThat(r?.amount&&r.amount<=(r.reviewPaymentId?r.capturedAmount??0:netPaid(o)),'Refund requires buyer agreement and sufficient captured funds.');
+  const refundable=o.payments.filter(p=>p.paid&&(r.reviewPaymentId?p.id===r.reviewPaymentId:!p.review));
+  if(refundable.some(p=>p.adapter==='razorpay_test')) {
     const schema=z.object({id:z.string(),status:z.string(),amount:z.number(),notes:z.union([z.record(z.string(),z.unknown()),z.array(z.unknown())]).optional()});
     let remaining=r.amount;
     const out:{id:string;status:string;amount:number}[]=[];
-    for(const p of o.payments.filter(p=>p.paid).toReversed()) {
+    for(const p of refundable.toReversed()) {
       if(remaining===0) break;
       requireThat(p.externalPayment,'Gateway payment reference is missing.');
       const plain='payments/'+p.externalPayment+'/refund';
@@ -111,8 +124,7 @@ export async function processRefund(s:State,o:Order,refundId:string,actor:string
     if(out.some(x=>x.status!=='processed')) { r.state='submitted'; return; }
   }
   r.state='processed';
-  const before=o.revenue;
-  if(o.status==='completed') o.revenue=Math.floor(before*netPaid(o)/(netPaid(o)+r.amount));
-  if(netPaid(o)===0&&o.status!=='completed') o.status='cancelled';
+  if(!r.reviewPaymentId&&o.status==='completed') o.revenue=feeOnNetCapture(o);
+  if(!r.reviewPaymentId&&netPaid(o)===0&&o.status!=='completed') o.status='cancelled';
   event(s,o,actor,'Refund processed','',o.buyerId);
 }

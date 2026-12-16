@@ -22,7 +22,7 @@ export function orderFor(s: State, actor: Profile, key: string) {
     (actor.role === 'buyer' && order.buyerId === actor.id) ||
     (actor.role === 'leader' && order.groupId === actor.groupId) ||
     (actor.role === 'member' && actor.groupId === order.groupId &&
-      (order.invitations.some(i => i.memberId === actor.id) || order.payouts.some(p => p.voters.includes(actor.id)) ||
+      (order.invitations.some(i => i.memberId === actor.id) || order.tasks.some(t=>t.memberId===actor.id) || order.payouts.some(p => p.voters.includes(actor.id)) ||
       order.contributions.some(c => c.memberId === actor.id) || s.groups.find(g=>g.id===actor.groupId)?.qcDelegates.includes(actor.id)))
   );
   requireThat(authorized, 'Order not found.', 404);
@@ -51,18 +51,33 @@ export function event(s: State, o: Order, actor: string, name: string, detail = 
 }
 export const quoteOf = (o: Order) => o.quotes.at(-1);
 export const closed = (o: Order) => ['declined','cancelled','completed'].includes(o.status);
+export function heldQuote(o: Order) {
+  const q = quoteOf(o);
+  if (!closed(o) && o.status !== 'dispatched' && q && ['accepted','offered'].includes(q.state) &&
+      (o.payments.some(p=>p.paid&&!p.review) || q.expires > now())) return q;
+}
+export function reservedCapital(s: State, groupId: string, exclude?: string) {
+  return s.orders.filter(o=>o.groupId===groupId&&o.id!==exclude).reduce((total,o)=>{
+    const q=heldQuote(o);
+    if (!q) return total;
+    const preDispatch=q.cost.procurement+q.cost.direct+q.cost.support+q.cost.other;
+    return total+(q.method==='full'||!q.cost.partial
+      ? q.cost.fullCapital??Math.max(0,preDispatch-q.cost.sellerProceeds)
+      : q.cost.advanceCapital??Math.max(0,q.cost.procurement-q.cost.raw)+q.cost.direct+q.cost.support+q.cost.other);
+  },0);
+}
 export const inventory = (s: State, groupId: string, exclude?: string) => s.materials.filter(m=>m.groupId===groupId).map(m => {
   const reserved = s.orders.filter(o=>o.id!==exclude && o.groupId===groupId && !closed(o)).reduce((total,o)=>{
-    const q = quoteOf(o);
-    if (!q || !['accepted','offered'].includes(q.state) || (!o.payments.some(p=>p.paid) && q.expires < now())) return total;
+    const q = heldQuote(o);
+    if (!q) return total;
     return total + Math.max(0,(q.materialHold[m.id] || 0) - (o.materialIssued[m.id] || 0));
   },0);
   return {...m,reserved,unallocated:m.stock-reserved,available:Math.max(0,m.stock-reserved)};
 });
 const sum = (values: number[]) => values.reduce((a,b)=>a+b,0);
 const pct = (n: number, p: number) => Math.floor((n*p+50)/100);
-export const netPaid = (o: Order) => sum(o.payments.filter(p=>p.paid).map(p=>p.amount))-sum(o.refunds.filter(r=>r.state==='processed').map(r=>r.amount??0));
-export const activePending = (o: Order) => o.refunds.some(r=>['requested','approved','submitted'].includes(r.state));
+export const netPaid = (o: Order) => sum(o.payments.filter(p=>p.paid&&!p.review).map(p=>p.amount))-sum(o.refunds.filter(r=>r.state==='processed'&&!r.reviewPaymentId).map(r=>r.amount??0));
+export const activePending = (o: Order) => o.refunds.some(r=>['requested','approved','submitted'].includes(r.state)||(!!r.reviewPaymentId&&r.state==='declined'));
 export const currentPayout = (o: Order) => o.payouts.at(-1);
 export const finalCollected = (o: Order) => sum(o.batches.filter(b=>b.stage===o.product.stages.length-1).map(b=>b.collected));
 export const finalAccepted = (o: Order) => sum(o.batches.filter(b=>b.stage===o.product.stages.length-1).map(b=>b.accepted));
@@ -82,16 +97,31 @@ export function price(s: State, o: Order, base: number, margin = 15): Cost {
   const totalCost = raw+direct+support+other;
   requireThat(Number.isSafeInteger(totalCost*100)&&Number.isSafeInteger(base*100),'Order values exceed supported pricing limits.',400); const buyerFee = pct(base,2), sellerFee = pct(base,3);
   const buyerTotal = base+buyerFee, sellerProceeds = base-sellerFee;
-  const capital = s.groups.find(g=>g.id===o.groupId)?.capital??0;
-  const otherCash = Math.max(0,procurement+direct+support+other-(capital+raw));
+  const availableCapital = Math.max(0,(s.groups.find(g=>g.id===o.groupId)?.capital??0)-reservedCapital(s,o.groupId,o.id));
+  const advanceCapital = Math.max(0,procurement-raw)+direct+support+other;
+  const fullCapital = Math.max(0,procurement+direct+support+other-sellerProceeds);
+  const otherCash = Math.max(0,advanceCapital-availableCapital);
   const balance = buyerTotal-raw;
   return {base,raw,direct,support,other,totalCost,buyerFee,sellerFee,buyerTotal,sellerProceeds,surplus:sellerProceeds-totalCost,
     minimum:Math.ceil(totalCost*100/97),recommended:Math.ceil(totalCost*100/(97-margin)),advance:raw,balance,
     partial:raw>0 && balance>=buyerFee+sellerFee && balance>0 && otherCash===0,
-    cashGap:otherCash,procurement,fullFunding:capital+sellerProceeds>=procurement+direct+support+other};
+    cashGap:otherCash,procurement,advanceCapital,fullCapital,availableCapital,fullFunding:availableCapital>=fullCapital};
 }
 
-export function plan(s: State, o: Order, phase: Feasibility['phase'], options: {quantity?:number; absent?:string; delay?:number} = {}): Feasibility {
+export const attempted = (o:Order,stage:number) => sum(o.batches.filter(b=>b.stage===stage).map(b=>b.quantity));
+
+export function actualRawCost(s:State,o:Order) {
+  const moves=s.movements.filter(m=>m.orderId===o.id&&m.kind==='consume');
+  const used=attempted(o,0);
+  return sum(o.product.materials.map(b=>{
+    const records=moves.filter(m=>m.materialId===b.materialId);
+    const recorded=sum(records.map(m=>m.quantity));
+    const price=s.materials.find(m=>m.id===b.materialId&&m.groupId===o.groupId)?.price??0;
+    return sum(records.map(m=>m.quantity*(m.unitCost??price)))+Math.max(0,used*b.quantity-recorded)*price;
+  }));
+}
+
+export function plan(s: State, o: Order, phase: Feasibility['phase'], options: {quantity?:number; absent?:string; delay?:number; remaining?:boolean} = {}): Feasibility {
   const group = s.groups.find(g=>g.id===o.groupId)!;
   const quantity = options.quantity ?? o.quantity;
   const materials = inventory(s,o.groupId,o.id);
@@ -115,53 +145,66 @@ export function plan(s: State, o: Order, phase: Feasibility['phase'], options: {
   const candidates: Candidate[] = [];
   const peers = s.users.filter(u=>u.role==='member' && u.groupId===o.groupId && u.id!==options.absent);
   const otherOrders = s.orders.filter(x=>x.id!==o.id && x.groupId===o.groupId && !closed(x));
+  const since = new Date(Date.now()-90*86400000).toISOString();
+  const opportunity = new Map<string,number>();
+  for (const order of s.orders.filter(x=>x.groupId===o.groupId)) {
+    const payout=currentPayout(order);
+    if(payout?.state!=='paid'||!payout.settledAt||payout.settledAt<since) continue;
+    for (const [worker,amount] of Object.entries(payout.lines)) opportunity.set(worker,(opportunity.get(worker)??0)+amount);
+  }
   let cursor = inDays(supplyDate,1+(options.delay??0));
   let alternativeQuantity = quantity;
   const current = now();
   const stages = o.product.stages.map((stage,index)=>{
     const actual = sum(o.tasks.filter(t=>t.stage===index).map(t=>t.done));
     const accepted = o.invitations.filter(inv=>inv.stage===index && inv.state==='accepted' && (phase==='rolling'||inv.expires>current) && inv.memberId!==options.absent);
-    const consented = sum(accepted.map(a=>a.units));
+    const protectedWork = options.remaining ? o.invitations.filter(inv=>inv.stage===index&&inv.expires>current&&['accepted','pending'].includes(inv.state)) : [];
+    const consented = phase==='rolling'?sum(o.tasks.filter(t=>t.stage===index&&t.memberId!==options.absent).map(t=>t.units)):sum(accepted.map(a=>a.units));
     const relevant = phase==='rolling' ? o.tasks.filter(t=>t.stage===index && t.memberId!==options.absent) : accepted;
     const stops = new Map<string,number>();
     const eligible = peers.filter(u=>group.verified[u.id]?.includes(stage.skill) && u.skills.includes(stage.skill) && u.hours>0 && u.days.length &&
-      (!stage.equipment || group.equipment.includes(stage.equipment))).sort((a,b)=>{
-        const opportunities = (key:string) => sum(s.orders.filter(x=>x.groupId===o.groupId).flatMap(x=>x.contributions.filter(c=>c.memberId===key&&c.verified).map(c=>c.units*c.rate)));
-        return opportunities(a.id)-opportunities(b.id) || a.name.localeCompare(b.name);
-    });
-    let remaining = Math.max(0,quantity-(phase==='preliminary'?0:actual));
+      (!stage.equipment || group.equipment.includes(stage.equipment)) &&
+      (!options.remaining || !o.invitations.some(i=>i.memberId===u.id&&i.stage===index&&i.expires>current&&i.state!=='withdrawn')))
+      .sort((a,b)=>(opportunity.get(a.id)??0)-(opportunity.get(b.id)??0)||a.name.localeCompare(b.name));
+    const protectedUnits=sum(protectedWork.map(i=>i.units));
+    let remaining = Math.max(0,quantity-(phase==='preliminary'?protectedUnits:actual));
     let availableByDeadline = 0;
     const capacity = sum(eligible.map(u=>u.hours*stage.perHour));
     const start = cursor;
     const scheduled = new Map<string,Candidate>();
     for (let elapsed=0; elapsed<90 && (remaining>0 || cursor<=o.date); elapsed++,cursor=inDays(cursor,1)) {
       const weekday = new Date(cursor+'T00:00:00Z').getUTCDay();
-      const canWork = eligible.filter(u=>u.days.includes(weekday) && !otherOrders.some(x=>
+      const canWork = eligible.filter(u=>u.days.includes(weekday) &&
+        (!options.remaining||!o.invitations.some(i=>i.stage!==index&&i.memberId===u.id&&i.expires>current&&['accepted','pending'].includes(i.state)&&i.start<=cursor&&i.end>=cursor)) &&
+        !otherOrders.some(x=>
         x.tasks.some(t=>t.memberId===u.id && t.done<t.units && t.start<=cursor&&t.end>=cursor) ||
         (!!quoteOf(x) && quoteOf(x)!.expires>current && ['offered','accepted'].includes(quoteOf(x)!.state) &&
           x.invitations.some(inv=>quoteOf(x)!.invitations.includes(inv.id)&&inv.memberId===u.id&&inv.start<=cursor&&inv.end>=cursor))));
-      const firstWorkingDay = scheduled.size===0; for (const worker of canWork) {
-        const commitment = relevant.find(a=>a.memberId===worker.id && (phase!=='confirmed' || (a.start<=cursor && a.end>=cursor)));
+      const firstWorkingDay = scheduled.size===0;
+      for (const worker of canWork) {
+        const committed = sum(relevant.filter(a=>a.memberId===worker.id && (phase!=='confirmed' || (a.start<=cursor && a.end>=cursor))).map(a=>a.units-('done' in a?a.done:0)));
         const cap = worker.hours*stage.perHour;
         const prior = stops.get(worker.id) ?? 0;
-        const available = phase==='preliminary' ? cap : Math.max(0,Math.min(cap,(commitment?.units??0)-('done' in (commitment??{}) ? (commitment as import('../../packages/shared/model.ts').Task).done : 0)-prior));
+        const available = phase==='preliminary' ? cap : Math.max(0,Math.min(cap,committed-prior));
         if (cursor<o.date) availableByDeadline+=available;
         let limit = available;
-        if (phase==='preliminary' && firstWorkingDay) limit=Math.min(available,Math.ceil(quantity/Math.max(1,canWork.length)));
+        if (phase==='preliminary' && firstWorkingDay) limit=Math.min(available,Math.ceil((quantity-protectedUnits)/Math.max(1,canWork.length)));
         const allot = Math.min(remaining,limit);
         if (allot<=0) continue;
         remaining-=allot;
         stops.set(worker.id,prior+allot);
         const item = scheduled.get(worker.id);
         if (item) { item.units+=allot; item.end=cursor; }
-        else scheduled.set(worker.id,{memberId:worker.id,name:worker.name,stage:index,units:allot,rate:stage.rate,start:cursor,end:cursor,reason:'Verified skill, available calendar and fewer paid opportunities first.'});
+        else scheduled.set(worker.id,{memberId:worker.id,name:worker.name,stage:index,units:allot,rate:stage.rate,start:cursor,end:cursor,reason:'Verified skill and availability. Priority considers paid work in the past 90 days.'});
       }
       if (!remaining) break;
     }
     if (remaining) bottlenecks.push(stage.name+': '+(capacity ? remaining+' units lack scheduled capacity or consent.' : 'No verified compatible capacity.'));
     if (phase==='confirmed' && consented!==quantity) bottlenecks.push(stage.name+': consent covers '+consented+' of '+quantity+' units.');
+    if (phase==='rolling'&&o.tasks.some(t=>t.stage===index&&t.done<t.units&&t.blocker)) bottlenecks.push(stage.name+': an active worker reported a blocker.');
     alternativeQuantity=Math.min(alternativeQuantity,remaining?Math.min(quantity,actual+availableByDeadline):quantity);
     candidates.push(...scheduled.values());
+    for (const assigned of protectedWork) if(assigned.end>cursor)cursor=assigned.end;
     const days = Math.max(1,Math.round((Date.parse(cursor)-Date.parse(start))/86400000)+1);
     cursor=inDays(cursor,1);
     return {name:stage.name,required:quantity,capacity,consented,done:actual,days};
@@ -171,21 +214,47 @@ export function plan(s: State, o: Order, phase: Feasibility['phase'], options: {
   return {phase,feasible:!!stages.length && bottlenecks.length===0,date,bottlenecks,candidates,shortage,stages,alternativeQuantity,timestamp:current};
 }
 
-export function quality(orders: Order[]) {
-  const records = orders.flatMap(o=>o.batches.flatMap(b=>b.inspections));
+export function quality(orders: Order[], memberId?:string) {
+  const subjects=orders.map(o=>{
+    const tasks=o.tasks.filter(t=>!memberId||t.memberId===memberId);
+    const own=new Set(tasks.map(t=>t.id));
+    return {tasks,batches:memberId?o.batches.filter(b=>own.has(b.taskId)):o.batches};
+  });
+  const records=subjects.flatMap(o=>o.batches.flatMap(b=>b.inspections));
+  let measured=0, completed=0, onTime=0;
+  for(const o of subjects) {
+    for(const t of o.tasks.filter(t=>t.units>0)) {
+      measured++;
+      const accepted=o.batches.filter(b=>b.taskId===t.id).flatMap(b=>b.inspections)
+        .filter(i=>i.accepted>0).sort((a,b)=>a.time.localeCompare(b.time));
+      let units=0;
+      for(const i of accepted) {
+        units+=i.accepted;
+        if(units<t.units)continue;
+        completed++;
+        if(indiaDay(new Date(i.time))<=t.end)onTime++;
+        break;
+      }
+    }
+  }
   const units = sum(records.map(r=>r.accepted+r.rework+r.rejected));
   const first = records.filter(r=>r.source==='initial');
   const firstUnits = sum(first.map(r=>r.accepted+r.rework+r.rejected));
-  const defects: Record<string,number> = {};
-  for (const record of records) if (record.defect) defects[record.defect]=(defects[record.defect]??0)+record.rework+record.rejected;
-  const top = Object.entries(defects).sort((a,b)=>b[1]-a[1]);
+  const defects = new Map<string,number>();
+  for (const record of records) if (record.defect) defects.set(record.defect,(defects.get(record.defect)??0)+record.rework+record.rejected);
+  const top = [...defects].sort((a,b)=>b[1]-a[1]);
   return {observations:records.length,units,firstUnits,firstPass:firstUnits?sum(first.map(r=>r.accepted))/firstUnits:null,
+    measuredTasks:measured,completedTasks:completed,onTimeTasks:onTime,
     rework:sum(records.map(r=>r.rework)),defects:top, suggestion:top.length ? 'Review the checklist and run a process refresher for “'+top[0][0]+'”.' : 'Record inspections to establish a defect baseline.'};
 }
-export function settlements(o: Order) {
+export function feeOnNetCapture(o:Order) {
   const available = netPaid(o), cost = quoteOf(o)?.cost;
-  const buyerFee = available && cost ? Math.min(cost.buyerFee,Math.floor(cost.buyerFee*available/cost.buyerTotal)) : 0;
-  const sellerFee = available && cost ? Math.min(cost.sellerFee,Math.floor(cost.sellerFee*available/cost.buyerTotal)) : 0;
-  const fees = o.payments.some(p=>p.paid && ['balance','full'].includes(p.step)) ? buyerFee+sellerFee : 0;
-  return {collected:paidTotal(o.payments),refunded:paidTotal(o.payments)-available,net:available,feeReserve:o.status==='completed'?0:fees,recognized:o.revenue,shgAllocation:available-fees};
+  if(!available||!cost||!o.payments.some(p=>p.paid&&!p.review&&['balance','full'].includes(p.step)))return 0;
+  const prorate=(amount:number)=>Number(BigInt(amount)*BigInt(available)/BigInt(cost.buyerTotal));
+  return Math.min(cost.buyerFee,prorate(cost.buyerFee))+Math.min(cost.sellerFee,prorate(cost.sellerFee));
+}
+export function settlements(o: Order) {
+  const available=netPaid(o), fees=feeOnNetCapture(o);
+  const collected=paidTotal(o.payments),refunded=sum(o.refunds.filter(r=>r.state==='processed').map(r=>r.amount??0));
+  return {collected,refunded,net:available,inReconciliation:collected-refunded-available,feeReserve:o.status==='completed'?0:fees,recognized:o.revenue,shgAllocation:available-fees};
 }

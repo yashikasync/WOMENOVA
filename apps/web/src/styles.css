@@ -6,7 +6,7 @@
 }
 :root[lang=hi] {font-family:"Noto Sans Devanagari","Plus Jakarta Sans Variable",system-ui,sans-serif}
 *{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:95px}
+html{scroll-padding-top:95px}
 body{margin:0;min-width:0}
 button,input,select,textarea{font:inherit}
 button{cursor:pointer}
@@ -128,6 +128,7 @@ legend{font-size:.83rem;font-weight:750;color:var(--plum);padding-inline:4px}
 .detail-image{border-radius:17px;overflow:hidden;background:#ebe2f6;min-height:130px;aspect-ratio:1.35;display:grid;place-items:center}
 .detail-image img{width:100%;height:100%;object-fit:cover;object-position:center 54%;min-height:0}
 .card-icon{background:var(--light);color:var(--purple)}
+.card-grid h3 a{display:inline-flex;align-items:center;gap:6px;min-height:44px}
 .card-grid>.panel{margin:0}
 .auth-page{max-width:980px}
 .auth-grid{display:grid;gap:14px;align-items:start}
@@ -248,4 +249,4 @@ progress{width:100%;accent-color:#7952b3;height:11px}
   .how-band{padding:41px 0}
 }
 @media(max-width:380px){.desk-top-actions{gap:2px}.hero{padding:18px}.public-nav nav{gap:13px}.public-nav{gap:5px}.panel{padding:13px}}
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.loading svg{animation:none}}
+@media(prefers-reduced-motion:reduce){.loading svg{animation:none}}

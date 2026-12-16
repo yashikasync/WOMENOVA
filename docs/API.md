@@ -5,7 +5,7 @@ Routes are relative to `/api/v1`. POST requests accept JSON. Validation and tran
 | Area | Routes |
 | --- | --- |
 | Service | GET /health |
-| Accounts | POST /auth/register, /auth/login, /auth/logout, /auth/recovery-key, /auth/recover; GET /auth/me; POST /profile |
+| Accounts | POST /auth/register, /auth/login, /auth/logout, /auth/recovery-key, /auth/recover; GET /auth/me; POST /profile, /profile/language |
 | Marketplace | GET /catalog, /discovery; POST /catalog/products (leader) |
 | Groups | POST /groups/profile, /groups/new-code, /groups/apply, /groups/applications/:id, /groups/members/:id, /groups/leave |
 | Workspace | GET /workspace; POST /notifications/read |

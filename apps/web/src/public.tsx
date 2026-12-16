@@ -7,7 +7,7 @@ import { api, currency, num, string } from './api.ts';
 import { Area, Badge, Brand, Button, Choice, Empty, ErrorText, Field, Form, Go, Loading, Locale, PageTitle, Panel, useL, useResource } from './ui.tsx';
 import { Assistant } from './voice.tsx';
 
-export type Catalog={groups:PublicGroup[];products:PublicProduct[]};
+export type Catalog={groups:PublicGroup[];products:PublicProduct[];categories:string[]};
 export function LanguageToggle(){const {lang,setLang}=useContext(Locale);return <Button variant="language" type="button" onClick={()=>setLang(lang==='en'?'hi':'en')} aria-label={lang==='en'?'Switch to Hindi':'Switch to English'}>{lang==='en'?'हिन्दी':'English'}</Button>}
 export function PublicHeader({user}:{user:Profile|null}) {
   const t=useL();
@@ -45,7 +45,7 @@ export function Marketplace() {
   return <div className="container public-page"><PageTitle name="Marketplace" description="Explore published bulk-ready goods from self-help groups." aside={<Button variant="secondary" onClick={()=>setAssist(v=>!v)}><Sparkles size={17}/> AI discovery</Button>}/>
     {assist&&<Panel title="Describe what you need"><Assistant/></Panel>}
     <Form submit="Search" success="" className="filter-form" onSubmit={async f=>{setFilters('?'+new URLSearchParams({q:string(f,'q'),category:string(f,'category'),location:string(f,'location'),max:String(num(f,'max'))}))}}>
-      <Field label="Search products" name="q" placeholder="Jute bags, candles, linen…"/><Choice label="All categories" name="category"><option value="">Any category</option>{[...new Set(data?.groups.map(g=>g.category))].map(c=><option key={c}>{c}</option>)}</Choice>
+      <Field label="Search products" name="q" placeholder="Jute bags, candles, linen…"/><Choice label="All categories" name="category"><option value="">Any category</option>{data?.categories.map(c=><option key={c}>{c}</option>)}</Choice>
       <Field label="Filter by location" name="location" placeholder="City or state"/><Field label="Max. unit price (₹)" name="max" min={0} type="number"/></Form>
     <ErrorText message={error}/>{data?<Products products={data.products}/>:error?null:<Loading/>}
     {data&&<section className="featured"><div className="section-title"><h2>Meet the collectives</h2></div><div className="card-grid">{data.groups.map(g=><GroupCard key={g.id} group={g}/>)}</div></section>}

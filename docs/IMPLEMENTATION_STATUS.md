@@ -4,4 +4,4 @@ The current [functionality audit](FUNCTIONALITY_AUDIT.md) is the source of truth
 
 The web-only site runs locally with separate buyer, leader and member sessions, persistent records and seeded fictional accounts. The browser includes offline drafts without an installation flow.
 
-**Release held.** Public deployment awaits provider verification and closure of the outstanding acceptance gaps in the audit. The local and browser suites use clearly labeled simulated payments. The rules-based assistant works with persisted records while Gemini credentials are absent.
+**Release held.** Public deployment awaits provider verification and closure of the outstanding acceptance gaps in the audit. All 22 local unit/API tests and the updated two-browser order-to-payout journey passed. Local suites use clearly labeled simulated payments. The [deployment guide](DEPLOYMENT.md) covers provider setup and the protected Render preview.

@@ -22,7 +22,8 @@ export const registerBody = loginBody.extend({
   groupName:text, category:text, declaredMembers:count, affiliation:text, description:text, declaration:z.boolean(),
 });
 export const groupBody = z.object({name:required,location:required,description:required,category:required,open:z.boolean(),
-  requiredSkills:skills,capital:cost,equipment:skills,affiliation:text,declaredMembers:count});
+  requiredSkills:skills,capital:cost,equipment:skills,equipmentCapacity:z.record(z.string().trim().min(1).max(50),z.number().int().min(1).max(100)).optional(),
+  affiliation:text,declaredMembers:count});
 export const productBody = z.object({ id:key.optional(), name:required,category:required,description:required,customization:text,specs:text,
   minimum:count,price:cost.min(1),image:z.enum(['','/images/totes.webp','/images/linen.webp','/images/candles.webp']),
   published:z.boolean(),materials:z.array(z.object({materialId:key,quantity:count})).min(1).max(20),
@@ -45,6 +46,7 @@ export const actionBody = z.discriminatedUnion('action',[
   action('inviteReplacement',{taskId:key,memberId:key,units:count,start:day,end:day}),
   action('approveReplacement',{invitationId:key}),
   action('inspect',{batchId:key,source:z.enum(['initial','rework']),accepted:zero,rework:zero,rejected:zero,defect:text,checks:z.array(required).max(12)}),
+  action('correctInspection',{batchId:key,inspectionId:key,accepted:zero,rework:zero,rejected:zero,defect:text,reason:required}),
   action('collect',{batchId:key,units:count}), action('dispatch',{carrier:required,code:required}), action('delivery',{}),
   action('proposeDelivery',{date:day,reason:required}), action('respondDelivery',{proposalId:key,approve:z.boolean()}),
   action('support',{memberId:key,description:required,units:count,rate:cost.min(1),source:key}),

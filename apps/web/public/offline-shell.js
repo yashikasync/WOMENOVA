@@ -3,7 +3,7 @@ const cacheName = 'womenova-browser-shell-' + build;
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
-    const response = await fetch('/', { cache: 'reload', credentials: 'omit' });
+    const response = await fetch('/', { cache: 'reload', credentials: 'same-origin' });
     if (!response.ok) throw new Error('Womenova shell unavailable');
     const html = await response.clone().text();
     const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:css|js))"/g)].map(match => match[1]);

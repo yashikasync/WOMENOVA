@@ -9,12 +9,12 @@ import { createStore } from './store.ts';
 import type { Store } from './store.ts';
 import { assistant, assistantBody } from './assistant.ts';
 import { actionBody, cost, count, day, groupBody, key, loginBody, materialBody, orderBody, productBody, profileBody, registerBody, text, zero } from './contracts.ts';
-import { digest, encodePassword, token, verifiesPassword } from './crypto.ts';
+import { digest, encodePassword, safeEquals, token, verifiesPassword } from './crypto.ts';
 import { checkout, paymentConfig, processRefund, proofBody, reconcile, verify, webhook } from './payments.ts';
-import { catalog, event, id, inventory, log, now, orderFor, ownGroup, plan, price, Problem, profile, publicGroup, requireThat, reservedCapital, tell } from './rules.ts';
+import { catalog, equipmentBookings, event, heldQuote, id, inventory, log, now, orderFor, ownGroup, plan, price, Problem, profile, publicGroup, requireThat, reservedCapital, tell, weightedUnitCost } from './rules.ts';
 import { findListings, orderView, workspace } from './views.ts';
 import { mutateOrder } from './workflow.ts';
-import { indiaDay } from '../../packages/shared/model.ts';
+import { indiaDay, inDays } from '../../packages/shared/model.ts';
 import type { Group, Profile, State } from '../../packages/shared/model.ts';
 
 const sessionLength = 7*86400000;
@@ -42,13 +42,22 @@ const joinCode=()=>token().slice(0,8).toUpperCase();
 const normalize=(s:string)=>s.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 const link='/workspace/group';
 
-export function buildApp(store:Store, opts:{demo:boolean; static?:boolean}) {
+export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previewToken?:string}) {
   const app=express();
   app.set('trust proxy',secure()?1:false);
   app.disable('x-powered-by');
   app.use(helmet({contentSecurityPolicy:{directives:{scriptSrc:["'self'",'https://checkout.razorpay.com'],
     frameSrc:['https://*.razorpay.com'],connectSrc:["'self'",'https://*.razorpay.com'],imgSrc:["'self'",'data:','https://*.razorpay.com'],
     upgradeInsecureRequests:secure()?[]:null}},crossOriginEmbedderPolicy:false}));
+  if(opts.previewToken) {
+    const expected=digest('womenova:'+opts.previewToken);
+    app.use((q,r,next)=>{
+      if((q.method==='GET'&&q.path==='/api/v1/health')||(q.method==='POST'&&q.path==='/api/v1/webhooks/razorpay')){next();return}
+      const encoded=/^Basic\s+([\w+/=]+)$/i.exec(q.get('Authorization')??'')?.[1];
+      if(encoded&&safeEquals(digest(Buffer.from(encoded,'base64').toString('utf8')),expected)){next();return}
+      r.set('WWW-Authenticate','Basic realm="Womenova protected preview"').set('Cache-Control','no-store').status(401).send('Womenova preview credentials required.');
+    });
+  }
   const api=express.Router();
   app.use('/api/v1',api);
   api.use((_req,res,next)=>{res.set('Cache-Control','no-store');next()});
@@ -152,7 +161,20 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean}) {
   api.post('/groups/profile',async(q,r)=>{const data=groupBody.parse(q.body);r.json(await store.write(s=>{
     const actor=access(s,q),group=ownGroup(s,actor);
     requireThat(data.capital>=reservedCapital(s,group.id),'Working capital cannot be reduced below active quote commitments.');
-    Object.assign(group,data);
+    const declared=new Map(Object.entries(data.equipmentCapacity??group.equipmentCapacity??{}));
+    requireThat(!data.equipmentCapacity||[...declared.keys()].every(name=>data.equipment.includes(name)),'Equipment capacity names must match the equipment list.');
+    const orders=s.orders.filter(o=>o.groupId===group.id&&heldQuote(o));
+    const limits=Object.fromEntries(data.equipment.filter(name=>data.equipmentCapacity||declared.has(name)).map(name=>[name,declared.get(name)??1]));
+    const today=indiaDay();
+    const ends=orders.flatMap(o=>(o.tasks.length?o.tasks:o.invitations.filter(i=>heldQuote(o)?.invitations.includes(i.id))).map(work=>work.end));
+    const last=ends.reduce((latest,end)=>end>latest?end:latest,today);
+    for(const equipment of group.equipment){
+      const limit=data.equipment.includes(equipment)?limits[equipment]??Infinity:0;
+      for(let date=today;date<=last;date=inDays(date,1)) {
+        requireThat(equipmentBookings(orders,equipment,date)<=limit,'Equipment capacity cannot be reduced below active work commitments.');
+      }
+    }
+    Object.assign(group,{...data,equipmentCapacity:limits});
     log(s,actor.id,'Group profile updated','',group.id);return group;
   }))});
   api.post('/groups/new-code',async(q,r)=>r.json(await store.write(s=>{
@@ -238,11 +260,12 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean}) {
     }));
   });
   api.post('/inventory/movement',async(q,r)=>{
-    const data=z.object({materialId:key,quantity:count,note:text,kind:z.enum(['receipt','planned']),expected:day.optional(),procurementId:key.optional()}).parse(q.body);
+    const data=z.object({materialId:key,quantity:count,note:text,kind:z.enum(['receipt','planned']),expected:day.optional(),procurementId:key.optional(),unitCost:cost.optional()}).parse(q.body);
     r.json(await store.write(s=>{
       const actor=access(s,q),g=ownGroup(s,actor),item=s.materials.find(m=>m.id===data.materialId&&m.groupId===g.id);
       requireThat(item,'Material not found.',404);
             if(data.kind==='planned') requireThat(data.expected&&data.expected>=indiaDay(),'Record a confirmed future delivery date.',400);
+      const unitCost=data.unitCost??item.price;
       if(data.kind==='receipt') {
         if(data.procurementId) {
           const planned=s.movements.find(m=>m.id===data.procurementId&&m.groupId===g.id&&m.materialId===item.id&&m.kind==='planned');
@@ -250,9 +273,10 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean}) {
           const received=s.movements.filter(m=>m.procurementId===planned.id&&m.kind==='receipt').reduce((n,m)=>n+m.quantity,0);
           requireThat(received+data.quantity<=planned.quantity,'Receipts exceed confirmed procurement.');
         }
+        item.price=weightedUnitCost(item.stock,item.price,data.quantity,unitCost);
         item.stock+=data.quantity;
       }
-      const move={...data,id:id(),groupId:g.id,time:now()};s.movements.push(move);
+      const move={...data,unitCost,id:id(),groupId:g.id,time:now()};s.movements.push(move);
       log(s,actor.id,'Material '+data.kind,item.name+' · '+data.quantity,g.id);return move;
     }));
   });
@@ -328,13 +352,19 @@ if(process.argv[1]?.endsWith('main.ts')) {
   const demo=process.env.DEMO_MODE!=='false';
   requireThat(demo,'WOMENOVA runs only as a fictional test deployment.',500);
   requireThat(!secure()||process.env.DATABASE_URL,'A public deployment requires PostgreSQL.',500);
-  paymentConfig();
+  const adapter=paymentConfig();
+  if(process.env.RENDER==='true') requireThat(adapter==='razorpay_test'&&process.env.GEMINI_API_KEY,'Render requires Razorpay Test Mode and Gemini configuration.',500);
+  const previewToken=process.env.WOMENOVA_PREVIEW_TOKEN;
+  if(process.env.RENDER==='true'&&process.env.WOMENOVA_PUBLIC_RELEASE!=='true'){
+    requireThat(previewToken,'Set a protected preview passphrase before deploying to Render.',500);
+  }
+  requireThat(!previewToken||previewToken.length>=24,'Use a preview passphrase of at least 24 characters.',500);
   const path=process.env.DATABASE_URL?undefined:resolve(process.env.LOCAL_DB_PATH??'.data/postgres');
   if(path) await mkdir(resolve('.data'),{recursive:true});
   const store=await createStore({url:process.env.DATABASE_URL,path,seedDemo:process.env.DEMO_SEED!=='false'});
   const port=Number(process.env.PORT??4173);
   const host=process.env.APP_HOST??(secure()?'0.0.0.0':'127.0.0.1');
-  const listener=buildApp(store,{demo,static:true}).listen(port,host,()=>console.log('WOMENOVA listening on port '+port));
+  const listener=buildApp(store,{demo,static:true,previewToken}).listen(port,host,()=>console.log('WOMENOVA listening on port '+port));
   const stop=()=>listener.close(()=>{void store.close().then(()=>process.exit(0))});
   process.on('SIGINT',stop);process.on('SIGTERM',stop);
 }

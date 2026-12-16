@@ -60,6 +60,8 @@ test('new Buyer, Leader and Member complete the verified advance-to-payout journ
   await expect(section(member,'My applications').getByText('withdrawn',{exact:true})).toBeVisible();
   await nav(leader,'group');
   await field(leader,'Working capital (₹)').fill('2000');
+  await field(leader,'Equipment, comma-separated').fill('Sewing machine');
+  await field(leader,'Equipment slots per day').fill('Sewing machine=1');
   await click(leader,'Save group');
   const code=await leader.locator('.list-row').filter({hasText:'Join code'}).locator('small').innerText();
   await field(member,'Join code').fill(code);
@@ -94,6 +96,7 @@ test('new Buyer, Leader and Member complete the verified advance-to-payout journ
   await field(leader,'Description').fill('Locally persisted audit product.');
   await field(leader,'Stage 1 name').fill('Stitching and finishing');
   await field(leader,'Required skill').fill('Stitching');
+  await field(leader,'Required equipment').fill('Sewing machine');
   await field(leader,'Rate (₹/accepted unit)').fill('26');
   await click(leader,'Save product');
   await expect(section(leader,'Products').getByText(title,{exact:true})).toBeVisible();
@@ -185,30 +188,36 @@ test('new Buyer, Leader and Member complete the verified advance-to-payout journ
   await leader.reload();
   const batch2=section(leader,'Production and physical inspection').locator('details').filter({hasText:/· 2 units/});
   const batch8=section(leader,'Production and physical inspection').locator('details').filter({hasText:/· 8 units/});
-  await batch2.locator('summary').press('Enter');
-  await batch8.locator('summary').press('Enter');
-  for(const [batch,accepted,rework] of [[batch2,'2','0'],[batch8,'6','2']] as const) {
+  await batch2.locator(':scope > summary').press('Enter');
+  await batch8.locator(':scope > summary').press('Enter');
+  for(const [batch,accepted,rework] of [[batch2,'2','0'],[batch8,'5','3']] as const) {
     await batch.getByLabel('Accepted units',{exact:true}).fill(accepted);
     await batch.getByLabel('Rework units',{exact:true}).fill(rework);
-    if(rework==='2')await batch.getByLabel('Defect reason',{exact:true}).fill('Loose seam');
+    if(rework!=='0')await batch.getByLabel('Defect reason',{exact:true}).fill('Loose seam');
     for(const box of await batch.getByRole('checkbox').all())await box.check();
     await batch.getByRole('button',{name:'Record physical inspection',exact:true}).press('Enter');
   }
+  await batch8.locator('summary').filter({hasText:'Correct latest inspection'}).press('Enter');
+  await batch8.getByLabel('Corrected accepted units',{exact:true}).fill('6');
+  await batch8.getByLabel('Corrected rework units',{exact:true}).fill('2');
+  await batch8.getByLabel('Reason',{exact:true}).fill('Counting correction during physical inspection');
+  await batch8.getByRole('button',{name:'Save inspection correction',exact:true}).press('Enter');
+  await expect(batch8.locator(':scope > summary')).toContainText('6 accepted');
   await member.reload();
   const memberBatch=section(member,'Batches and quality checks').locator('details').filter({hasText:/· 8 units/});
   await memberBatch.locator('summary').press('Enter');
   await memberBatch.getByLabel('Reworked units',{exact:true}).fill('2');
   await click(member,'Submit completed rework');
   await leader.reload();
-  await batch8.locator('summary').press('Enter');
+  await batch8.locator(':scope > summary').press('Enter');
   await batch8.getByLabel('Accepted units',{exact:true}).fill('2');
   for(const box of await batch8.getByRole('checkbox').all())await box.check();
   await batch8.getByRole('button',{name:'Record physical inspection',exact:true}).press('Enter');
-  await expect(batch8.locator('summary')).toContainText('8 accepted');
+  await expect(batch8.locator(':scope > summary')).toContainText('8 accepted');
   await batch8.getByLabel('Units',{exact:true}).fill('8');
   await batch8.getByRole('button',{name:'Consolidate accepted units',exact:true}).press('Enter');
   await expect(batch8.getByText(/8 collected/)).toBeVisible();
-  await batch2.locator('summary').press('Enter');
+  await batch2.locator(':scope > summary').press('Enter');
   await batch2.getByRole('button',{name:'Consolidate accepted units',exact:true}).press('Enter');
   await expect(section(leader,'Dispatch').getByRole('heading')).toBeVisible();
   await field(leader,'External courier').fill('Fictional audit courier');

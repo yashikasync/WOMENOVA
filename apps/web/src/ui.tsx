@@ -4,8 +4,10 @@ import { ArrowUpRight, CircleAlert, Layers3, LoaderCircle } from 'lucide-react';
 import { Link } from 'react-router';
 import { err } from './api.ts';
 import type { Language } from '../../../packages/shared/model.ts';
+import { hindiWorkspace } from './hindi.ts';
 
 const translations:Record<string,string>={
+  ...hindiWorkspace,
   'Overview':'अवलोकन','Marketplace':'बाज़ार','Research':'शोध','Sign in':'साइन इन','Sign out':'साइन आउट',
   'My orders':'मेरे ऑर्डर','Orders':'ऑर्डर','Home':'होम','Work':'काम','Earnings':'कमाई','Profile':'प्रोफ़ाइल',
   'My group':'मेरा समूह','Discover groups':'समूह खोजें','Notifications':'सूचनाएँ','Assistant':'सहायक',
@@ -27,6 +29,8 @@ const translations:Record<string,string>={
   'Bulk request':'थोक अनुरोध','Open workspace':'कार्यस्थल खोलें','Buyer':'खरीदार','SHG Leader':'समूह प्रमुख','SHG Member':'समूह सदस्य',
   'Create account':'खाता बनाएँ','Voice and text assistant':'आवाज़ और लेखन सहायक','Ask the assistant':'सहायक से पूछें',
   'Start microphone':'माइक शुरू करें','Stop microphone':'माइक रोकें','Confirm this progress update':'इस प्रगति की पुष्टि करें',
+  'Accept this work invitation':'इस काम का निमंत्रण स्वीकार करें','Decline this work invitation':'इस काम का निमंत्रण अस्वीकार करें',
+  'Confirm this blocker report':'इस रुकावट की पुष्टि करें','Invitation decision recorded.':'निमंत्रण का निर्णय दर्ज हुआ।','Blocker reported.':'रुकावट दर्ज हुई।','Progress recorded.':'प्रगति दर्ज हुई।',
   'This browser can use typed input.':'इस ब्राउज़र में आप लिखकर पूछ सकते हैं।',
   'No records yet.':'अभी कोई रिकॉर्ड नहीं है।','No pending invitations.':'कोई निमंत्रण लंबित नहीं है।','No active tasks.':'अभी कोई सक्रिय काम नहीं है।',
   'No earnings recorded yet.':'अभी कमाई दर्ज नहीं हुई है।','Back to orders':'ऑर्डर पर वापस जाएँ','Details':'विवरण',

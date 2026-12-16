@@ -9,6 +9,7 @@ export type User = Profile & { password: string };
 export type Group = {
   id: string; leaderId: string; name: string; location: string; description: string; joinCode: string;
   open: boolean; category: string; requiredSkills: string[]; capital: number; equipment: string[];
+  equipmentCapacity?: Record<string,number>;
   affiliation: string; declaredMembers: number; duplicate: boolean; fictional: boolean;
   qcDelegates: string[]; verified: Record<string, string[]>;
 };
@@ -41,7 +42,9 @@ export type Payment = { id: string; quoteId: string; step: Installment; amount: 
 export type Refund = { id: string; reason: string; state: 'requested'|'approved'|'processed'|'submitted'|'declined'; amount?: number; incurred?: number; resolution?: string; externalIds?: string[]; reviewPaymentId?: string; capturedAmount?: number };
 export type Task = { id: string; stage: number; memberId: string; units: number; done: number; version: number; rate: number; start: string; end: string; blocker: string; handoff?: {units:number;reason:string} };
 export type Batch = { id: string; taskId: string; stage: number; quantity: number; accepted: number; pending: number; rework: number; rejected: number; collected: number; inspections: Inspection[]; time: string; note: string; reworkSubmitted?: number; reworkLog?: { id: string; units: number; time: string; note: string }[] };
-export type Inspection = { id: string; reviewer: string; source: 'initial'|'rework'; accepted: number; rework: number; rejected: number; defect: string; time: string; checks: string[] };
+export type InspectionOutcome = { accepted:number; rework:number; rejected:number; defect:string };
+export type Inspection = InspectionOutcome & { id: string; reviewer: string; source: 'initial'|'rework'; time: string; checks: string[];
+  corrections?: { id:string; time:string; reason:string; before:InspectionOutcome; after:InspectionOutcome }[] };
 export type Contribution = { id: string; memberId: string; description: string; units: number; rate: number; source: string; verified: boolean };
 export type Payout = {
   id: string; version: number; state: 'review'|'approved'|'paid'; voters: string[]; votes: Record<string, boolean>;
@@ -67,6 +70,9 @@ export type State = {
   sync: { actor: string; key: string }[]; gatewayEvents: string[];
 };
 export type Candidate = { memberId: string; name: string; stage: number; units: number; rate: number; start: string; end: string; reason: string };
+export type AssistantProposal =
+  | { action:'progress'; orderId:string; taskId:string; units:number; version:number; blocker:string }
+  | { action:'respond'; orderId:string; invitationId:string; response:'accepted'|'declined'; units:number; rate:number; start:string; end:string };
 export type Feasibility = {
   phase: 'preliminary'|'confirmed'|'rolling'; feasible: boolean; date: string; bottlenecks: string[];
   candidates: Candidate[]; shortage: { name: string; needed: number; available: number; unit: string }[];

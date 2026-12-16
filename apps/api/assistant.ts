@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { money } from '../../packages/shared/model.ts';
-import type { Language, Profile, State } from '../../packages/shared/model.ts';
+import type { AssistantProposal, Profile, State } from '../../packages/shared/model.ts';
 import { inventory, orderFor, plan, price, quality } from './rules.ts';
 import { earnings, findListings, workspace } from './views.ts';
 
@@ -10,7 +10,8 @@ type Call={name:string;args:Record<string,unknown>};
 type Part={text?:string;functionCall?:Call;thoughtSignature?:string;functionResponse?:{name:string;response:{data:unknown}}};
 type Tool={name:string;description:string;parameters?:object};
 const listing:Tool={name:'find_public_shgs',description:'Search public catalog. Use short product keywords; extract quantities and budget from the buyer request.',
-  parameters:{type:'OBJECT',properties:{query:{type:'STRING'},quantity:{type:'INTEGER'},location:{type:'STRING'},budgetRupees:{type:'INTEGER'}},required:['query']}};
+  parameters:{type:'OBJECT',properties:{query:{type:'STRING'},quantity:{type:'INTEGER'},location:{type:'STRING'},budgetRupees:{type:'INTEGER'},
+    requiredBy:{type:'STRING',description:'Requested delivery date in YYYY-MM-DD, if known'},customization:{type:'STRING',description:'Short customization keyword, if requested'}},required:['query']}};
 const usual:Record<string,Tool> = {
   order:{name:'get_order_assessment',description:'Use deterministic feasible dates, bottlenecks, capacity and pricing for the currently selected authorized order.'},
   inventory:{name:'get_inventory',description:'Read authorized material availability and holds.'},
@@ -20,7 +21,8 @@ const usual:Record<string,Tool> = {
   tasks:{name:'get_own_tasks',description:'Read signed-in member’s task assignments, deadlines and pending invitations.'},
   earnings:{name:'get_own_earnings',description:'Read the signed-in member’s verified earnings and activity.'},
 };
-const listingArgs=z.object({query:z.string().max(200),quantity:z.number().int().min(0).max(10000).default(0),location:z.string().max(100).default(''),budgetRupees:z.number().int().min(0).max(10000000).default(0)});
+const listingArgs=z.object({query:z.string().max(200),quantity:z.number().int().min(0).max(10000).default(0),location:z.string().max(100).default(''),
+  budgetRupees:z.number().int().min(0).max(10000000).default(0),requiredBy:z.iso.date().optional(),customization:z.string().max(100).default('')});
 export async function assistant(s:State,actor:Profile|undefined,input:Input) {
   const mode=actor?.role??'buyer', hi=input.language==='hi';
   const order=input.orderId&&actor?orderFor(s,actor,input.orderId):undefined;
@@ -32,7 +34,7 @@ export async function assistant(s:State,actor:Profile|undefined,input:Input) {
     switch(call.name) {
       case 'find_public_shgs': {
         const q=listingArgs.parse(call.args);
-        matches=findListings(s,q.query,q.quantity,q.location,q.budgetRupees*100);
+        matches=findListings(s,q.query,q.quantity,q.location,q.budgetRupees*100,q.requiredBy,q.customization);
         evidence.push(...matches.map(x=>x.product.id));
         return matches.map(({product,reason,estimate,availability})=>({id:product.id,name:product.name,group:product.group.name,reason,estimatePaise:estimate,availability}));
       }
@@ -55,7 +57,9 @@ export async function assistant(s:State,actor:Profile|undefined,input:Input) {
       case 'get_quality_metrics': return quality(s.orders.filter(x=>x.groupId===actor?.groupId));
       case 'get_own_tasks': {
         const info=workspace(s,actor!);
-        return info.member?.tasks.map(({id,product,units,done,end,version})=>({id,product,units,done,end,version}))??[];
+        return {tasks:info.member?.tasks.map(({id,product,units,done,end,version})=>({id,product,units,done,end,version}))??[],
+          invitations:info.member?.invitations.map(({id,product,units,rate,start,end,expires})=>({id,product,units,rate,start,end,expires}))??[],
+          availability:{hours:actor!.hours,days:actor!.days}};
       }
       case 'get_own_earnings': return earnings(s,actor!).map(({orderId,product,earned,paid,approved})=>({orderId,product,earned,paid,approved}));
       default: throw new Error('Unavailable tool');
@@ -88,22 +92,38 @@ export async function assistant(s:State,actor:Profile|undefined,input:Input) {
       }
     } catch { source='rules'; }
   }
-  const propose=() => {
+  const propose=():AssistantProposal|undefined => {
     if(mode!=='member'||!order) return undefined;
+    const command=input.query.replace(/[०-९]/g,d=>String('०१२३४५६७८९'.indexOf(d))).trim().replace(/[.।!]+$/u,'');
+    const accept=/^(?:accept (?:the )?(?:work|invitation)|काम स्वीकार करें|निमंत्रण स्वीकार करें)$/iu.test(command);
+    const decline=/^(?:decline (?:the )?(?:work|invitation)|काम अस्वीकार करें|निमंत्रण अस्वीकार करें)$/iu.test(command);
+    if(accept||decline) {
+      const invitations=order.invitations.filter(i=>i.memberId===actor!.id&&i.state==='pending'&&i.expires>new Date().toISOString()&&
+        (i.fromTaskId?order.status==='production':order.status==='inviting'));
+      if(invitations.length!==1)return undefined;
+      const i=invitations[0];
+      return {action:'respond',orderId:order.id,invitationId:i.id,response:accept?'accepted':'declined',units:i.units,rate:i.rate,start:i.start,end:i.end};
+    }
+    if(order.status!=='production')return undefined;
     const own=order.tasks.filter(t=>t.memberId===actor!.id&&t.done<t.units);
-    const match=input.query.match(/(?:progress|completed|produced|बनाए|प्रगति|पूरे)\s*(\d+)|\b(\d+)\s*(?:units|pieces|bags|इकाई)/i);
-    if(!match||own.length!==1) return undefined;
-    const task=own[0], units=Number(match[1]??match[2]);
-    return units>0&&units<=task.units-task.done?{orderId:order.id,taskId:task.id,units,version:task.version}:undefined;
+    if(own.length!==1)return undefined;
+    const task=own[0];
+    const blocker=command.match(/^(?:report blocker|blocker|रुकावट)\s*:\s*(.{1,400})$/iu)?.[1];
+    if(blocker)return {action:'progress',orderId:order.id,taskId:task.id,units:0,version:task.version,blocker};
+    const match=command.match(/^(?:i\s+)?(?:progress|completed|produced|बनाए|प्रगति|पूरे)\s*(\d+)(?:\s*(?:units|pieces|bags|इकाई|इकाइयाँ))?$/iu);
+    const units=Number(match?.[1]);
+    return units>0&&units<=task.units-task.done?{action:'progress',orderId:order.id,taskId:task.id,units,version:task.version,blocker:''}:undefined;
   };
   if(source==='rules') {
     evidence.length=0;
     if(mode==='buyer') {
       const n=input.query.match(/(\d+)\s*(?:pcs|pieces|units|bags|totes|candles|बैग)/i);
       const max=input.query.match(/(?:under|budget(?: of)?|within|तक)\s*₹?\s*([0-9,]+)(?:\s*(k|lakh))?/i);
+      const date=z.iso.date().safeParse(input.query.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0]);
+      const city=s.groups.map(g=>g.location.split(',')[0]).find(place=>input.query.toLowerCase().includes(place.toLowerCase()));
       const q=input.query.replace(/\b(?:want|need|looking|for|find|bulk|under|can|you|order|some|with|units|please)\b/gi,' ');
       const budget=max?Number(max[1].replaceAll(',',''))*(max[2]?.toLowerCase()==='lakh'?100000:max[2]?.toLowerCase()==='k'?1000:1):0;
-      matches=findListings(s,q,n?Math.min(10000,Number(n[1])):0,'',Number.isSafeInteger(budget*100)?budget*100:0);
+      matches=findListings(s,q,n?Math.min(10000,Number(n[1])):0,city??'',Number.isSafeInteger(budget*100)?budget*100:0,date.success?date.data:undefined);
       evidence.push(...matches.map(m=>m.product.id));
       answer=matches.length ? (hi?'कैटलॉग में मिले समूह नीचे हैं। अंतिम कीमत और तारीख समूह तय करेगा।':'Catalog matches appear below. Ask the group to confirm the price and delivery date.') :
         (hi?'कोई सूची नहीं मिली। उत्पाद का छोटा नाम लिखें।':'No published listing matched. Try a shorter product name or browse the marketplace.');
@@ -118,9 +138,11 @@ export async function assistant(s:State,actor:Profile|undefined,input:Input) {
       }
     } else {
       const total=earnings(s,actor!).reduce((n,x)=>n+x.earned,0);
-      const tasks=workspace(s,actor!).member?.tasks.filter(x=>x.done<x.units)??[];
+      const desk=workspace(s,actor!).member;
+      const tasks=desk?.tasks.filter(x=>x.done<x.units)??[];
       answer=hi?'सत्यापित कमाई '+money(total,'hi')+'। बाकी काम '+tasks.length+'।':'Verified earnings '+money(total)+'. Open tasks '+tasks.length+'.';
       if(tasks.length) answer+=' '+tasks.slice(0,3).map(t=>t.product+' · '+t.done+'/'+t.units+' · '+t.end).join('. ');
+      if(desk?.invitations.length)answer+=(hi?' लंबित निमंत्रण ':' Pending work invitations ')+desk.invitations.length+'.';
     }
   }
   return {source,answer,matches,evidence:[...new Set(evidence)],proposal:propose(),timestamp:new Date().toISOString()};

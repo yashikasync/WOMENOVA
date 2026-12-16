@@ -1,4 +1,5 @@
 import type { Cost, Order, Profile, State } from '../../packages/shared/model.ts';
+import { indiaDay } from '../../packages/shared/model.ts';
 import { paymentConfig } from './payments.ts';
 import { activePending, actualRawCost, catalog, currentPayout, finalAccepted, finalCollected, inventory, isReady, netPaid, orderFor, plan, price, profile, publicGroup, quality, reservedCapital, settlements } from './rules.ts';
 
@@ -64,18 +65,29 @@ export function orderView(s:State,actor:Profile,key:string) {
       dispute:payout.disputes[actor.id],disputed:Object.keys(payout.disputes).length>0}:undefined,
   }};
 }
-export function findListings(s:State, query:string, quantity=0, location='', budget=0) {
+export function findListings(s:State, query:string, quantity=0, location='', budget=0, requiredBy?:string, customization='') {
   const words=query.toLowerCase().split(/[^\p{L}\p{M}]+/u).filter(w=>w.length>2);
-  const equivalents:Record<string,string[]>={bag:['tote','jute'],bags:['tote','jute'],gift:['gifts','candle'],cloth:['linen','cotton'],जूट:['jute'],बैग:['tote','jute'],मोमबत्ती:['candle']};
+  const equivalents=new Map(Object.entries({bag:['tote','jute'],bags:['tote','jute'],gift:['gifts','candle'],cloth:['linen','cotton'],जूट:['jute'],बैग:['tote','jute'],मोमबत्ती:['candle']}));
   const rows=catalog(s).filter(p=>!location||p.group.location.toLowerCase().includes(location.toLowerCase()))
     .map(p=>{
-      const searchable=[p.name,p.category,p.group.name,p.group.location,p.description].join(' ').toLowerCase();
-      const terms=words.filter(w=>searchable.includes(w)||(equivalents[w]??[]).some(v=>searchable.includes(v)));
-      const inventoryReady=!!s.products.find(x=>x.id===p.id)?.materials.every(m=>(inventory(s,p.groupId).find(x=>x.id===m.materialId)?.available??0)>=quantity*m.quantity);
-      return { product:p,score:terms.length*10+(inventoryReady?2:0),reason:terms.length?'Matches '+terms.join(', '):'Published in '+p.category,
-        estimate:quantity?p.price*quantity:0,availability:quantity&&!inventoryReady?'Materials may need replenishment.':'Group must confirm feasibility and final pricing.',terms };
+      const searchable=[p.name,p.category,p.group.name,p.group.location,p.description,p.customization,p.specs].join(' ').toLowerCase();
+      const terms=words.filter(w=>searchable.includes(w)||(equivalents.get(w)??[]).some(v=>searchable.includes(v)));
+      const configurationMatches=!!customization&&[p.customization,p.specs,p.description].join(' ').toLowerCase().includes(customization.toLowerCase());
+      const item=s.products.find(x=>x.id===p.id)!;
+      const inventoryReady=item.materials.every(m=>(inventory(s,p.groupId).find(x=>x.id===m.materialId)?.available??0)>=quantity*m.quantity);
+      const base=quantity*p.price;
+      const estimate=base+Math.floor((base*2+50)/100);
+      const reason=(terms.length?'Matches '+terms.join(', '):'Published in '+p.category)+
+        (customization?(configurationMatches?' · customization appears in the listing':' · confirm customization with the group'):'');
+      return { product:p,item,score:terms.length*10+(inventoryReady?2:0)+(configurationMatches?2:0),reason,estimate,
+        availability:quantity&&!inventoryReady?'Materials may need replenishment.':'Group must confirm feasibility and final pricing.',terms };
     })
     .filter(p=>(!words.length||p.terms.length>0)&&(!quantity||quantity>=p.product.minimum)&&(!budget||p.estimate<=budget))
     .sort((a,b)=>b.score-a.score).slice(0,12);
-  return rows.map(({terms:_,...row})=>row);
+  return rows.map(({terms:_,item,...row})=>{
+    if(!requiredBy||!quantity)return row;
+    if(requiredBy<=indiaDay())return {...row,availability:'Choose a future delivery date for the group to assess.'};
+    const forecast=plan(s,{id:'discovery-estimate',groupId:item.groupId,product:item,quantity,date:requiredBy,materialIssued:{},invitations:[],tasks:[]},'preliminary');
+    return {...row,availability:forecast.feasible?'The requested date appears feasible. Confirm with the group.':'The requested date needs revision or further confirmation.'};
+  });
 }

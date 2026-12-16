@@ -10,6 +10,9 @@ import { plan, price } from '../apps/api/rules.ts';
 import { demoPassword, indiaDay, inDays } from '../packages/shared/model.ts';
 import type { Order } from '../packages/shared/model.ts';
 
+process.env.PAYMENT_ADAPTER='mock';
+delete process.env.GEMINI_API_KEY;
+
 let base='';
 const store=await createStore({seedDemo:true});
 const server=buildApp(store,{demo:true}).listen(0,'127.0.0.1');
@@ -187,4 +190,22 @@ test('one-time account recovery invalidates existing sessions without changing t
   assert.equal(recovered.role,'buyer');
   await visitor.call('/auth/logout',{});
   assert.equal(await visitor.call('/auth/me'),null);
+});
+test('protected preview requires its own browser authentication while health and signed webhook routing stay reachable',async()=>{
+  const token='local-preview-fixture-password-123';
+  const preview=buildApp(store,{demo:true,previewToken:token}).listen(0,'127.0.0.1');
+  if(!preview.listening)await once(preview,'listening');
+  const origin='http://127.0.0.1:'+(preview.address() as AddressInfo).port;
+  try {
+    const unauthenticated=await fetch(origin+'/api/v1/catalog');
+    assert.equal(unauthenticated.status,401);
+    assert.match(unauthenticated.headers.get('www-authenticate')??'',/Basic/);
+    const authorization='Basic '+Buffer.from('womenova:'+token).toString('base64');
+    const catalog=await fetch(origin+'/api/v1/catalog',{headers:{Authorization:authorization}});
+    assert.equal(catalog.status,200);
+    assert.ok((await catalog.json()).products.length>=3);
+    assert.equal((await fetch(origin+'/api/v1/health')).status,200);
+    const webhook=await fetch(origin+'/api/v1/webhooks/razorpay',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    assert.equal(webhook.status,400);
+  } finally {await new Promise<void>(resolve=>{preview.close(()=>resolve());preview.closeAllConnections()})}
 });

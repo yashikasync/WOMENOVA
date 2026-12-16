@@ -1,18 +1,20 @@
-import { useContext, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, Sparkles } from 'lucide-react';
 import { api, err } from './api.ts';
 import { Area, Badge, Button, ErrorText, Locale, ReadAloud, useL } from './ui.tsx';
-import type { PublicProduct } from '../../../packages/shared/model.ts';
+import { money } from '../../../packages/shared/model.ts';
+import type { AssistantProposal, PublicProduct } from '../../../packages/shared/model.ts';
 import { Link } from 'react-router';
 
 type Recognition = {lang:string;start:()=>void;stop:()=>void;onend:()=>void;onerror:()=>void;onresult:(e:{results:ArrayLike<ArrayLike<{transcript:string}>>})=>void};
-type Result={source:string;answer:string;matches:{product:PublicProduct;reason:string;availability:string}[];proposal?:{orderId:string;taskId:string;units:number;version:number};evidence:string[]};
+type Result={source:string;answer:string;matches:{product:PublicProduct;reason:string;availability:string;estimate:number}[];proposal?:AssistantProposal;evidence:string[]};
 export function Assistant({orderId,refresh}:{orderId?:string;refresh?:()=>Promise<void>}) {
   const {lang}=useContext(Locale), t=useL();
   const [query,setQuery]=useState(''),[result,setResult]=useState<Result>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[recording,setRecording]=useState(false);
   const voice=useRef<Recognition|undefined>(undefined);
   const web=window as Window & {SpeechRecognition?:new()=>Recognition;webkitSpeechRecognition?:new()=>Recognition};
   const Speech=web.SpeechRecognition??web.webkitSpeechRecognition;
+  useEffect(()=>()=>{if(voice.current){voice.current.onend=()=>{};voice.current.onerror=()=>{};voice.current.onresult=()=>{};try{voice.current.stop()}catch{}}},[]);
   function record() {
     if(recording){voice.current?.stop();return}
     if(!Speech)return;
@@ -25,13 +27,20 @@ export function Assistant({orderId,refresh}:{orderId?:string;refresh?:()=>Promis
     setBusy(true);setError('');setMessage('');setResult(undefined);
     try {setResult(await api<Result>('/assistant',{query,orderId,language:lang}))}catch(e){setError(err(e))}finally{setBusy(false)}
   }
+  function proposalText(p:AssistantProposal) {
+    if(p.action==='respond')return t(p.response==='accepted'?'Accept this work invitation':'Decline this work invitation')+' · '+p.units+' '+t('Units')+' · '+money(p.units*p.rate,lang)+' · '+p.start+' – '+p.end;
+    return p.blocker?t('Confirm this blocker report')+' · '+p.blocker:t('Confirm this progress update')+' · '+p.units+' '+t('Units');
+  }
   async function confirm() {
     const p=result?.proposal;
-    if(!p||!window.confirm(t('Confirm this progress update')+' · '+p.units+' '+t('Units')))return;
+    if(!p||!window.confirm(proposalText(p)))return;
     setBusy(true);setError('');
     try{
-      await api('/orders/'+p.orderId+'/action',{action:'progress',taskId:p.taskId,units:p.units,note:'',blocker:'',version:p.version,syncKey:crypto.randomUUID()});
-      setResult(x=>x?{...x,proposal:undefined}:x);setMessage(lang==='hi'?'प्रगति दर्ज हुई।':'Progress recorded.');await refresh?.();
+      const action=p.action==='respond'?{action:'respond',invitationId:p.invitationId,response:p.response}:
+        {action:'progress',taskId:p.taskId,units:p.units,note:'',blocker:p.blocker,version:p.version,syncKey:crypto.randomUUID()};
+      await api('/orders/'+p.orderId+'/action',action);
+      setResult(x=>x?{...x,proposal:undefined}:x);setMessage(t(p.action==='respond'?'Invitation decision recorded.':p.blocker?'Blocker reported.':'Progress recorded.'));
+      await refresh?.();
     }catch(e){setError(err(e))}finally{setBusy(false)}
   }
   return <div className="stack">
@@ -39,8 +48,9 @@ export function Assistant({orderId,refresh}:{orderId?:string;refresh?:()=>Promis
     <div className="action-row"><Button disabled={busy}><Sparkles size={17}/>{t('Submit')}</Button>{Speech?<Button type="button" variant="secondary" onClick={record}>{recording?<MicOff size={18}/>:<Mic size={18}/>} {t(recording?'Stop microphone':'Start microphone')}</Button>:<span className="muted">{t('This browser can use typed input.')}</span>}</div></form>
     <ErrorText message={error}/>{message&&<p role="status">{message}</p>}
     {result&&<div className="assistant-result stack"><Badge>{result.source==='gemini'?'Gemini · grounded tools':'Gemini unavailable · rules-based analysis'}</Badge><p>{result.answer}</p>
-      {result.matches.map(m=><div key={m.product.id}><Link to={'/products/'+m.product.id} className="text-link">{m.product.name}</Link><p className="muted">{m.reason} · {m.availability}</p></div>)}
-      <div className="action-row"><ReadAloud text={result.answer} lang={lang}/>{result.proposal&&<Button disabled={busy} onClick={()=>void confirm()}>{t('Confirm this progress update')} · {result.proposal.units} {t('Units')}</Button>}</div>
+      {result.matches.map(m=><div key={m.product.id}><Link to={'/products/'+m.product.id} className="text-link">{m.product.name}</Link><p className="muted">{m.reason} · {t(m.availability)}</p>
+        {!!m.estimate&&<p className="muted">{t('Indicative total including buyer fee')} · {money(m.estimate,lang)}</p>}</div>)}
+      <div className="action-row"><ReadAloud text={result.answer} lang={lang}/>{result.proposal&&<Button disabled={busy} onClick={()=>void confirm()}>{proposalText(result.proposal)}</Button>}</div>
     </div>}
   </div>;
 }

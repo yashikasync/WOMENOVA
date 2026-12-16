@@ -12,10 +12,10 @@ export function LanguageToggle(){const {lang,setLang}=useContext(Locale);return 
 export function PublicHeader({user}:{user:Profile|null}) {
   const t=useL();
   return <header className="public-header"><div className="container public-nav"><Brand/><nav aria-label="Main navigation">
-    <Link to="/marketplace">{t('Marketplace')}</Link><Link to="/#how-it-works">How it works</Link><Link to="/research">{t('Research')}</Link></nav>
+    <Link to="/marketplace">{t('Marketplace')}</Link><Link to="/#how-it-works">{t('How it works')}</Link><Link to="/research">{t('Research')}</Link></nav>
     <div className="public-actions"><LanguageToggle/><Go to={user?'/workspace':'/signin'} variant="small">{t(user?'Open workspace':'Sign in')}</Go></div></div></header>;
 }
-export function PublicFooter(){return <footer className="public-footer"><div className="container footer-row"><Brand/><p>Fictional hackathon demo · Tech4Bharat</p><Link to="/help">Help &amp; demo access <ArrowUpRight size={15}/></Link></div></footer>}
+export function PublicFooter(){const t=useL();return <footer className="public-footer"><div className="container footer-row"><Brand/><p>Fictional hackathon demo · Tech4Bharat</p><Link to="/help">{t('Help & demo access')} <ArrowUpRight size={15}/></Link></div></footer>}
 export function ProductCard({product:p}:{product:PublicProduct}) {
   const {lang}=useContext(Locale);
   return <article className="product-card"><Link className="product-media" to={'/products/'+p.id} aria-label={p.name}>{p.image?<img src={p.image} alt={p.name} loading="lazy" decoding="async"/>:<PackageCheck size={42}/>}<span className="product-pill">{p.category}</span></Link>
@@ -40,12 +40,13 @@ export function Home() {
 }
 
 export function Marketplace() {
+  const t=useL();
   const [filters,setFilters]=useState(''),[assist,setAssist]=useState(false);
   const {data,error}=useResource(()=>api<Catalog>('/catalog'+filters),[filters]);
-  return <div className="container public-page"><PageTitle name="Marketplace" description="Explore published bulk-ready goods from self-help groups." aside={<Button variant="secondary" onClick={()=>setAssist(v=>!v)}><Sparkles size={17}/> AI discovery</Button>}/>
+  return <div className="container public-page"><PageTitle name="Marketplace" description="Explore published bulk-ready goods from self-help groups." aside={<Button variant="secondary" onClick={()=>setAssist(v=>!v)}><Sparkles size={17}/> {t('AI discovery')}</Button>}/>
     {assist&&<Panel title="Describe what you need"><Assistant/></Panel>}
     <Form submit="Search" success="" className="filter-form" onSubmit={async f=>{setFilters('?'+new URLSearchParams({q:string(f,'q'),category:string(f,'category'),location:string(f,'location'),max:String(num(f,'max'))}))}}>
-      <Field label="Search products" name="q" placeholder="Jute bags, candles, linen…"/><Choice label="All categories" name="category"><option value="">Any category</option>{data?.categories.map(c=><option key={c}>{c}</option>)}</Choice>
+      <Field label="Search products" name="q" placeholder="Jute bags, candles, linen…"/><Choice label="All categories" name="category"><option value="">{t('Any category')}</option>{data?.categories.map(c=><option key={c}>{c}</option>)}</Choice>
       <Field label="Filter by location" name="location" placeholder="City or state"/><Field label="Max. unit price (₹)" name="max" min={0} type="number"/></Form>
     <ErrorText message={error}/>{data?<Products products={data.products}/>:error?null:<Loading/>}
     {data&&<section className="featured"><div className="section-title"><h2>Meet the collectives</h2></div><div className="card-grid">{data.groups.map(g=><GroupCard key={g.id} group={g}/>)}</div></section>}
@@ -94,7 +95,7 @@ export function SignIn({setUser}:{setUser:(p:Profile)=>void}) {
       {role==='buyer'&&<><Choice label="Account type" name="buyerType"><option value="individual">Individual</option><option value="business">Business</option></Choice><Field label="Organization" name="organization"/></>}
       {role==='member'&&<><Field label="Skills" name="skills" placeholder="Stitching, Packing"/><Area label="Experience" name="experience"/></>}</>}
     </Form>}
-    <div className="auth-links"><Button variant="quiet" type="button" onClick={()=>setMode(mode==='login'?'register':'login')}>{t(mode==='login'?'Create account':'Sign in')}</Button>{mode==='login'&&<Button variant="quiet" onClick={()=>setMode('recover')}>Use recovery key</Button>}</div>
+    <div className="auth-links"><Button variant="quiet" type="button" onClick={()=>setMode(mode==='login'?'register':'login')}>{t(mode==='login'?'Create account':'Sign in')}</Button>{mode==='login'&&<Button variant="quiet" onClick={()=>setMode('recover')}>{t('Use recovery key')}</Button>}</div>
     </Panel><Panel title="Try the demo" sub="Choose an account to fill the sign-in form. All records and transactions are fictional.">
       <div className="demo-list">{demos.map(x=><Button variant="secondary" key={x.email} onClick={()=>{setMode('login');setRole(x.role);setEmail(x.email);setPassword(demoPassword)}}>{t(x.label)} <ArrowUpRight size={16}/></Button>)}</div></Panel></div>
   </div>;

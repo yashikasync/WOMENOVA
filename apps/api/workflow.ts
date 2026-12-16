@@ -1,8 +1,33 @@
 import { indiaDay, inDays } from '../../packages/shared/model.ts';
-import type { Batch, Group, Invitation, Order, Payment, Profile, State } from '../../packages/shared/model.ts';
+import type { Batch, Invitation, Material, Order, Payment, Profile, State } from '../../packages/shared/model.ts';
 import type { OrderAction } from './contracts.ts';
-import { activePending, actualRawCost, attempted, closed, currentPayout, event, heldQuote, id, inventory, isReady, log, netPaid,
-  now, orderFor, plan, price, quoteOf, requireThat, settlements, tell } from './rules.ts';
+import { activePending, actualRawCost, attempted, closed, currentPayout, equipmentBookings, event, heldQuote, id, inventory, isReady, log, netPaid,
+  now, orderFor, plan, price, quoteOf, requireThat, settlements, tell, weightedUnitCost } from './rules.ts';
+
+function issuedCosts(s:State,o:Order,material:Material,quantity:number) {
+  const lots:{quantity:number;unitCost:number}[]=[];
+  function take(units:number) {
+    const parts:{quantity:number;unitCost:number}[]=[];
+    for(const lot of lots){
+      if(units===0)break;
+      const count=Math.min(lot.quantity,units);
+      if(count===0)continue;
+      parts.push({quantity:count,unitCost:lot.unitCost});
+      lot.quantity-=count;units-=count;
+    }
+    return parts;
+  }
+  for(const movement of s.movements.filter(v=>v.orderId===o.id&&v.materialId===material.id)){
+    if(movement.kind==='issue')lots.push({quantity:movement.quantity,unitCost:movement.unitCost??material.price});
+    if(movement.kind==='consume'||movement.kind==='return')take(movement.quantity);
+  }
+  const materialPerUnit=o.product.materials.find(b=>b.materialId===material.id)!.quantity;
+  const remaining=(o.materialIssued[material.id]??0)-materialPerUnit*attempted(o,0);
+  const recorded=lots.reduce((units,lot)=>units+lot.quantity,0);
+  if(recorded>remaining)take(recorded-remaining);
+  if(recorded<remaining)lots.push({quantity:remaining-recorded,unitCost:material.price});
+  return take(quantity);
+}
 
 function ready(s: State, o: Order, actor: string) {
   if (o.status === 'production' && isReady(o)) {
@@ -108,6 +133,13 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
           (quoteOf(x)&&quoteOf(x)!.expires>now()&&['offered','accepted'].includes(quoteOf(x)!.state)&&
             x.invitations.some(j=>quoteOf(x)!.invitations.includes(j.id)&&j.memberId===i.memberId&&j.start<=i.end&&j.end>=i.start))),
           'Accepted member capacity overlaps another held order.');
+        const equipment=o.product.stages[i.stage].equipment;
+        const limit=equipment?group.equipmentCapacity?.[equipment]:undefined;
+        if(limit)for(let day=i.start;day<=i.end;day=inDays(day,1)) {
+          const held=equipmentBookings(competing,equipment,day);
+          const current=live.filter(j=>o.product.stages[j.stage].equipment===equipment&&j.start<=day&&day<=j.end).length;
+          requireThat(held+current<=limit,'Accepted work exceeds shared equipment availability. Review invitation dates.');
+        }
       }
       const cost=price(s,o,a.base,a.margin);
       requireThat(cost.base>=cost.minimum,'This quote is below the break-even price.');
@@ -171,8 +203,17 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
       const scrapped=o.batches.filter(b=>b.stage===0).reduce((n,b)=>n+b.rejected,0);
       const consumed=bom.quantity*attempted(o,0);
       requireThat(used+delta>=consumed&&used+delta<=bom.quantity*(o.quantity+scrapped)&&available>=delta,'Only unconsumed stock can be returned, and issues must cover documented order demand.');
-      material.stock-=delta; o.materialIssued[material.id]=used+delta;
-      s.movements.push({id:id(),materialId:material.id,groupId:o.groupId,orderId:o.id,quantity:a.quantity,kind:delta>0?'issue':'return',time:now(),note:a.note});
+      if(delta>0) {
+        material.stock-=delta;
+        s.movements.push({id:id(),materialId:material.id,groupId:o.groupId,orderId:o.id,quantity:a.quantity,kind:'issue',time:now(),note:a.note,unitCost:material.price});
+      } else {
+        for(const part of issuedCosts(s,o,material,a.quantity)){
+          material.price=weightedUnitCost(material.stock,material.price,part.quantity,part.unitCost);
+          material.stock+=part.quantity;
+          s.movements.push({...part,id:id(),materialId:material.id,groupId:o.groupId,orderId:o.id,kind:'return',time:now(),note:a.note});
+        }
+      }
+      o.materialIssued[material.id]=used+delta;
       internal(delta>0?'Materials issued':'Materials returned',material.name+' · '+a.quantity);
       break;
     }
@@ -193,7 +234,9 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
           requireThat(o.product.materials.every(b=>(o.materialIssued[b.materialId]??0)>=b.quantity*(worked+a.units)),'Ask the leader to issue enough materials for these units.');
           for (const b of o.product.materials) {
             const material=s.materials.find(m=>m.id===b.materialId&&m.groupId===o.groupId)!;
-            s.movements.push({id:id(),materialId:b.materialId,groupId:o.groupId,orderId:o.id,quantity:b.quantity*a.units,kind:'consume',time:now(),note:t.id,unitCost:material.price});
+            for(const part of issuedCosts(s,o,material,b.quantity*a.units)) {
+              s.movements.push({...part,id:id(),materialId:b.materialId,groupId:o.groupId,orderId:o.id,kind:'consume',time:now(),note:t.id});
+            }
           }
         }
         o.batches.push({id:id(),taskId:t.id,stage:t.stage,quantity:a.units,accepted:0,pending:a.units,rework:0,rejected:0,collected:0,inspections:[],time:now(),note:a.note});
@@ -249,6 +292,12 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
       let capacity=0;
       for(let day=start;day<=end;day=inDays(day,1)) if(worker.days.includes(new Date(day+'T00:00:00Z').getUTCDay())) capacity+=worker.hours*stage.perHour;
       requireThat(units<=capacity,'Replacement work exceeds available capacity.');
+      const equipmentLimit=stage.equipment?group.equipmentCapacity?.[stage.equipment]:undefined;
+      if(equipmentLimit)for(let day=start;day<=end;day=inDays(day,1)){
+        const releasesSlot=task.done+units===task.units&&task.start<=day&&day<=task.end;
+        requireThat(equipmentBookings(competing,stage.equipment,day)+(releasesSlot?0:1)<=equipmentLimit,
+          'The proposed replacement exceeds shared equipment availability.');
+      }
       if(a.action==='inviteReplacement') {
         const counter=o.invitations.find(i=>i.fromTaskId===task.id&&i.memberId===memberId&&i.state==='counter'&&i.expires>now());
         requireThat(!counter||units<=counter.counter!,'Respect the member’s counteroffer.');
@@ -289,6 +338,34 @@ export function mutateOrder(s: State, actor: Profile, key: string, a: OrderActio
       internal('Physical quality inspection',b.id+' · '+a.accepted+' accepted');
       if (a.rework || a.rejected) tell(s,t.memberId,'A batch needs rework or replacement','/workspace/orders/'+o.id);
       ready(s,o,actor.id); break;
+    }
+    case 'correctInspection': {
+      leaderOnly();
+      requireThat(o.status==='production'&&!activePending(o),'Inspection corrections require an active order outside refund review.');
+      const b=batchFor(o,a.batchId), inspection=b.inspections.at(-1);
+      requireThat(inspection?.id===a.inspectionId,'Only the most recent inspection of the batch can be corrected.');
+      const lastChange=inspection.corrections?.at(-1)?.time??inspection.time;
+      requireThat(b.collected===0&&!o.batches.some(batch=>batch.stage>b.stage)&&
+        !(b.reworkLog??[]).some(r=>r.time>=lastChange),'This inspection has been used for rework, downstream production or consolidation. Resolve it through order support.');
+      const {accepted,rework,rejected,defect}=inspection;
+      const before={accepted,rework,rejected,defect};
+      const after={accepted:a.accepted,rework:a.rework,rejected:a.rejected,defect:a.defect};
+      requireThat(accepted+rework+rejected===a.accepted+a.rework+a.rejected&&
+        (a.rework+a.rejected===0||a.defect.length>0),'Keep the inspected sample size and describe any defects.');
+      const task=o.tasks.find(t=>t.id===b.taskId)!;
+      const revisedDone=task.done+rejected-a.rejected;
+      requireThat(revisedDone>=0&&revisedDone<=task.units,'This correction conflicts with replacement work already recorded.');
+      b.accepted+=a.accepted-accepted;b.rework+=a.rework-rework;b.rejected+=a.rejected-rejected;
+      if(revisedDone!==task.done){task.done=revisedDone;task.version++}
+      (inspection.corrections??=[]).push({id:id(),time:now(),reason:a.reason,before,after});
+      Object.assign(inspection,after);
+      const contribution=o.contributions.find(c=>c.source===inspection.id);
+      if(contribution)contribution.units=a.accepted;
+      else if(a.accepted>0)o.contributions.push({id:id(),memberId:task.memberId,description:o.product.stages[b.stage].name,
+        units:a.accepted,rate:task.rate,source:inspection.id,verified:true});
+      internal('Physical inspection corrected',b.id+' · '+JSON.stringify(before)+' → '+JSON.stringify(after)+' · '+a.reason);
+      tell(s,task.memberId,'Inspection record corrected','/workspace/orders/'+o.id);
+      break;
     }
     case 'collect': {
       leaderOnly(); requireThat(o.status==='production','Collection requires active production.');

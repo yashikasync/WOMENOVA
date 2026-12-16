@@ -3,14 +3,17 @@ import { test } from 'node:test';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createStore } from '../apps/api/store.ts';
+import { assistant } from '../apps/api/assistant.ts';
 import { seed } from '../apps/api/seed.ts';
 import { digest, sign } from '../apps/api/crypto.ts';
 import { webhook } from '../apps/api/payments.ts';
-import { catalog, feeOnNetCapture, inventory, netPaid, plan, price, profile, quality, reservedCapital, settlements } from '../apps/api/rules.ts';
+import { actualRawCost, catalog, feeOnNetCapture, inventory, netPaid, plan, price, profile, quality, reservedCapital, settlements, weightedUnitCost } from '../apps/api/rules.ts';
 import { mutateOrder } from '../apps/api/workflow.ts';
-import { orderView } from '../apps/api/views.ts';
+import { findListings, orderView } from '../apps/api/views.ts';
 import { indiaDay, inDays } from '../packages/shared/model.ts';
 import type { Order, Payment, Quote, State } from '../packages/shared/model.ts';
+
+delete process.env.GEMINI_API_KEY;
 
 function actors(s:State) {
   return Object.fromEntries(s.users.map(u=>[u.id,profile(u)]));
@@ -80,12 +83,88 @@ test('role projections hide private fields and public catalog publishes only ena
   assert.ok(!listings.some(p=>p.id===o.productId));
   assert.equal(listings.some(p=>'materials' in p||'joinCode' in p.group),false);
 });
+test('public Hindi discovery honors the all-in budget and qualifies date estimates',()=>{
+  const s=seed(true), date=inDays(indiaDay(),21);
+  assert.deepEqual(findListings(s,'जूट बैग',500,'Jaipur',5099999,date),[]);
+  const [match]=findListings(s,'जूट बैग',500,'Jaipur',5100000,date,'branded labels');
+  assert.equal(match.product.id,'prod-gulmohar');
+  assert.equal(match.estimate,5100000);
+  assert.match(match.availability,/appears feasible/);
+  assert.match(match.reason,/customization appears/);
+  assert.equal('materials' in match.product,false);
+  assert.deepEqual(findListings(s,'constructor'),[]);
+});
 test('quality rate and recurring defect data use actual physical inspections',()=>{
   const o=seed(true).orders[0];
   const record={id:'inspection',reviewer:'leader',source:'initial' as const,accepted:3,rework:2,rejected:0,defect:'Loose seam',time:new Date().toISOString(),checks:[]};
   o.batches.push({id:'audit-batch',taskId:'audit-task',stage:0,quantity:5,accepted:3,pending:0,rework:2,rejected:0,collected:0,inspections:[record],time:record.time,note:''});
   assert.deepEqual(quality([o]).defects,[['Loose seam',2]]);
   assert.equal(quality([o]).firstPass,0.6);
+  assert.deepEqual(quality([o]).history,[{date:indiaDay(new Date(record.time)),inspected:5,accepted:3,rework:2,rejected:0}]);
+});
+test('a leader can correct inspection quantities before downstream use, with original results and compensation traceable',()=>{
+  const s=seed(true),o=s.orders[0],a=actors(s);
+  o.status='production';
+  o.tasks.push({id:'qc-task',memberId:'member',stage:0,rate:2600,units:10,done:10,version:0,start:indiaDay(),end:o.date,blocker:''});
+  o.batches.push({id:'qc-batch',taskId:'qc-task',stage:0,quantity:10,accepted:0,pending:10,rework:0,rejected:0,collected:0,inspections:[],time:new Date().toISOString(),note:''});
+  mutateOrder(s,a.leader,o.id,{action:'inspect',batchId:'qc-batch',source:'initial',accepted:8,rework:2,rejected:0,defect:'Fictional seam',checks:o.product.checklist});
+  const inspection=o.batches[0].inspections[0],contribution=o.contributions[0];
+  const correction={action:'correctInspection' as const,batchId:'qc-batch',inspectionId:inspection.id,accepted:9,rework:1,rejected:0,defect:'Fictional seam',reason:'Recount on the worktable'};
+  assert.throws(()=>mutateOrder(s,a.member,o.id,correction),/Leader access/);
+  assert.throws(()=>mutateOrder(s,a.leader,o.id,{...correction,accepted:10}),/sample size/);
+  mutateOrder(s,a.leader,o.id,correction);
+  assert.equal(o.batches[0].accepted,9);
+  assert.equal(contribution.units,9);assert.equal(contribution.rate,2600);
+  assert.equal(inspection.corrections?.[0].before.accepted,8);
+  assert.equal(inspection.corrections?.[0].after.accepted,9);
+  assert.ok(s.audit.some(e=>e.event==='Physical inspection corrected'));
+  mutateOrder(s,a.member,o.id,{action:'submitRework',batchId:'qc-batch',units:1,note:'',syncKey:'rework-fixture'});
+  assert.throws(()=>mutateOrder(s,a.leader,o.id,correction),/used for rework/);
+});
+test('completion uses its issued material price even after receiving higher-priced stock',()=>{
+  const s=seed(true),o=s.orders[0],a=actors(s), material=s.materials[0];
+  o.status='production';
+  o.tasks.push({id:'material-task',memberId:'member',stage:0,rate:2600,units:5,done:0,version:0,start:indiaDay(),end:o.date,blocker:''});
+  mutateOrder(s,a.leader,o.id,{action:'issue',materialId:material.id,quantity:10,note:'First issued cost'});
+  assert.equal(weightedUnitCost(10,4000,10,6000),5000);
+  material.price=6000;
+  mutateOrder(s,a.member,o.id,{action:'progress',taskId:'material-task',units:5,note:'',blocker:'',version:0,syncKey:'consumption-fixture'});
+  assert.equal(actualRawCost(s,o),20000);
+  assert.equal(s.movements.find(m=>m.kind==='consume')?.unitCost,4000);
+  mutateOrder(s,a.leader,o.id,{action:'returnMaterial',materialId:material.id,quantity:5,note:'Unused'});
+  assert.equal(s.movements.find(m=>m.kind==='return')?.unitCost,4000);
+  assert.throws(()=>mutateOrder(s,a.leader,o.id,{action:'returnMaterial',materialId:material.id,quantity:1,note:'Already used'}),/unconsumed/);
+});
+test('the promise engine accounts for the same equipment booked by another order',()=>{
+  const s=seed(true),o=s.orders[0],g=s.groups[0];
+  o.quantity=50;
+  const start=inDays(indiaDay(),1),end=inDays(indiaDay(),6);
+  const other={...structuredClone(o),id:'occupied-machine',status:'production' as const};
+  other.tasks.push({id:'equipment-task',memberId:'gul-member-2',stage:0,rate:2600,units:50,done:0,version:0,start,end,blocker:''});
+  s.orders.push(other);
+  g.equipmentCapacity={'Sewing machine':1};
+  const constrained=plan(s,o,'preliminary');
+  assert.ok(constrained.candidates[0].start>end);
+  g.equipmentCapacity={'Sewing machine':2};
+  const expanded=plan(s,o,'preliminary');
+  assert.ok(expanded.candidates[0].start<=end);
+  assert.ok(expanded.date<constrained.date);
+});
+test('voice proposes explicit member actions and leaves all writes to confirmed API calls',async()=>{
+  const s=seed(true),o=s.orders[0],a=actors(s);
+  mutateOrder(s,a.leader,o.id,{action:'invite'});
+  const i=o.invitations.find(i=>i.memberId==='member')!;
+  const get=(q:string)=>assistant(s,a.member,{orderId:o.id,language:'hi',query:q});
+  const p=(await get('काम स्वीकार करें')).proposal;
+  assert.equal(p?.action,'respond');assert.equal(i.state,'pending');
+  assert.equal((await get('How can I accept work?')).proposal,undefined);
+  o.status='production';
+  o.tasks.push({id:'voice-task',memberId:'member',stage:0,units:10,done:0,rate:2600,version:0,start:indiaDay(),end:o.date,blocker:''});
+  const change=(await get('प्रगति ४')).proposal;
+  assert.ok(change?.action==='progress'&&change.units===4);
+  const blocker=(await get('रुकावट: कपड़ा नहीं मिला')).proposal;
+  assert.ok(blocker?.action==='progress'&&blocker.blocker==='कपड़ा नहीं मिला');
+  assert.equal(o.tasks[0].done,0);
 });
 test('persisted requests, sessions and audit rows survive reopening an on-disk database',async()=>{
   await mkdir(resolve('.data'),{recursive:true});

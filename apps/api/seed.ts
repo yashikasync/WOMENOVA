@@ -29,6 +29,7 @@ export function seed(include?: boolean): State {
       id, leaderId, name, location, category, joinCode:id.toUpperCase()+'26', open:true,
       requiredSkills:[skill], description, capital:id==='gulmohar'? 3000000:500000,
       equipment: id === 'gulmohar' ? ['Sewing machine'] : [], affiliation:'', declaredMembers:id==='gulmohar'?10:2,
+      equipmentCapacity:id==='gulmohar'?{'Sewing machine':10}:{},
       duplicate:false, fictional:true, qcDelegates:[], verified:{},
     };
     s.groups.push(group);

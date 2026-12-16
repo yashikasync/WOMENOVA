@@ -91,20 +91,21 @@ function razorpay(){
 }
 
 function LeaderOrder({data,...s}:Subject&{data:Leader}){
+  const t=useL();
   const o=data.order,phase=o.status,quote=o.quotes.at(-1),isPlanning=planning(phase)||(phase==='accepted'&&!!quote&&quote.expires<=new Date().toISOString()&&!o.payments.some(p=>p.paid));
   const [estimate,setEstimate]=useState<{plan:Feasibility;cost:Cost}>();
   const [scenario,setScenario]=useState<{plan:Feasibility;cost:Cost}>();
   const [tab,setTab]=useState('operations');
   const production=['production','ready','dispatched','completed'].includes(phase);
   return <>
-    <div className="tabs" aria-label="Order sections">{[['operations','Operations'],['finance','Finance & payout'],['simulation','What-if simulator']].map(([id,title])=><Button key={id} onClick={()=>setTab(id)} aria-pressed={id===tab} variant={id===tab?'selected':'quiet'}>{title}</Button>)}</div>
+    <div className="tabs" aria-label="Order sections">{[['operations','Operations'],['finance','Finance & payout'],['simulation','What-if simulator']].map(([id,title])=><Button key={id} onClick={()=>setTab(id)} aria-pressed={id===tab} variant={id===tab?'selected':'quiet'}>{t(title)}</Button>)}</div>
     {tab==='operations'&&<>
       <Panel title="Request details"><DataPairs data={[[ 'Buyer delivery address',o.address],['Customization',o.custom||'Standard'],['Budget',o.budget?money(o.budget):'Open'],['Notes',o.note||'—']]}/>
         {isPlanning&&<details><summary>Request specification changes</summary><Form submit="Send change request" variant="secondary" onSubmit={f=>s.perform('changeRequest',{message:string(f,'message')})}><Area label="Message" name="message" required/></Form></details>}</Panel>
       <Panel title={production?'Production Guardian':'Promise Engine'}><FeasibilityCard data={data.feasibility}/></Panel>
       {isPlanning&&<><Panel title="Work allocation" sub="Verify skills, calendar availability and consent before offering the final quote.">
         <Form submit="Send recommended work invitations" onSubmit={()=>s.perform('invite')}/>
-        {data.recommendations.length>0&&<details><summary>Review allocation recommendations</summary>{data.recommendations.map(c=><div className="list-row" key={c.memberId+'-'+c.stage}><div><strong>{c.name} · {o.product.stages[c.stage].name}</strong><small>{c.units} units · {c.start} – {c.end} · {c.reason}</small></div><Badge>{money(c.rate)} / unit</Badge></div>)}</details>}
+        {data.recommendations.length>0&&<details><summary>{t('Review allocation recommendations')}</summary>{data.recommendations.map(c=><div className="list-row" key={c.memberId+'-'+c.stage}><div><strong>{c.name} · {o.product.stages[c.stage].name}</strong><small>{c.units} {t('Units')} · {c.start} – {c.end} · {c.reason}</small></div><Badge>{money(c.rate)} / unit</Badge></div>)}</details>}
         {!!o.invitations.length&&<div className="records">{o.invitations.toReversed().map(i=><div className="list-row" key={i.id}><div><strong>{data.workers.find(w=>w.id===i.memberId)?.name??'Group member'}</strong><small>{o.product.stages[i.stage].name} · {i.units} units · {money(i.rate)} / unit {i.counter?' · Counteroffer '+i.counter:''}</small></div><Status value={i.expires<new Date().toISOString()&&['pending','accepted'].includes(i.state)?'expired':i.state}/></div>)}</div>}
         <details><summary>Send targeted invitation</summary><Form submit="Send invitation" variant="secondary" onSubmit={f=>s.perform('inviteOne',{memberId:string(f,'member'),stage:num(f,'stage'),units:num(f,'units'),start:string(f,'start'),end:string(f,'end')})}>
           <div className="form-grid"><Choice label="Member" name="member">{data.workers.map(w=><option key={w.id} value={w.id}>{w.name} · {w.verified.join(', ')||'Unverified'}</option>)}</Choice><Choice label="Stage" name="stage">{o.product.stages.map((stage,i)=><option key={i} value={i}>{stage.name}</option>)}</Choice>
@@ -120,7 +121,7 @@ function LeaderOrder({data,...s}:Subject&{data:Leader}){
         <div className="form-grid"><Choice label="Material" name="material">{o.product.materials.map(m=><option key={m.materialId} value={m.materialId}>{data.inventory.find(i=>i.id===m.materialId)?.name} · {o.materialIssued[m.materialId]??0} / {m.quantity*o.quantity} issued</option>)}</Choice>
           <Choice label="Movement" name="type"><option value="issue">Issue to production</option><option value="returnMaterial">Return surplus</option></Choice><Field label="Quantity" name="quantity" type="number" min="1" required/><Field label="Notes" name="note"/></div></Form></Panel>}
       <Panel title="Production and physical inspection"><div className="chart">{o.tasks.map(task=><div key={task.id}><div><strong>{data.workers.find(w=>w.id===task.memberId)?.name??'Group member'} · {o.product.stages[task.stage].name}</strong><span>{task.done}/{task.units}</span></div><progress max={Math.max(1,task.units)} value={task.done} aria-label={'Progress for task '+task.id}/>{task.blocker&&<p className="feedback error">{task.blocker}</p>}</div>)}</div>
-        {o.batches.length?o.batches.map(b=><BatchReview key={b.id} b={b} s={s} checklist={o.product.checklist} canCollect={phase==='production'&&b.stage===o.product.stages.length-1} canInspect={phase==='production'}/>):<Empty>No submitted batches yet.</Empty>}</Panel>
+        {o.batches.length?o.batches.map(b=><BatchReview key={b.id} b={b} s={s} checklist={o.product.checklist} canCollect={phase==='production'&&b.stage===o.product.stages.length-1} canInspect={phase==='production'} canCorrect={phase==='production'&&!o.batches.some(batch=>batch.stage>b.stage)}/>):<Empty>No submitted batches yet.</Empty>}</Panel>
       {phase==='production'&&o.tasks.some(task=>task.handoff)&&<Panel title="Consented work handoffs">
         {o.tasks.filter(task=>task.handoff).map(task=>{
           const invitations=o.invitations.filter(i=>i.fromTaskId===task.id&&!i.activatedTaskId&&i.expires>new Date().toISOString());
@@ -138,7 +139,8 @@ function LeaderOrder({data,...s}:Subject&{data:Leader}){
         })}
       </Panel>}
       <Panel title="Quality trends"><p>{data.quality.observations} physical inspections · {data.quality.rework} units marked for rework</p><p>{data.quality.firstPass===null?'First-pass rate unavailable.':Math.round(data.quality.firstPass*100)+'% first-pass acceptance across '+data.quality.firstUnits+' units.'}</p>
-        <p>{data.quality.completedTasks}/{data.quality.measuredTasks} tasks completed · {data.quality.onTimeTasks}/{data.quality.completedTasks} completed by the agreed date</p><p>{data.quality.suggestion}</p></Panel>
+        <p>{data.quality.completedTasks}/{data.quality.measuredTasks} tasks completed · {data.quality.onTimeTasks}/{data.quality.completedTasks} completed by the agreed date</p><p>{data.quality.suggestion}</p>
+        <QualityHistory rows={data.quality.history}/></Panel>
       {['production','ready'].includes(phase)&&<Panel title="Delivery changes" sub="A buyer decision is required. Existing work commitments keep their agreed dates.">
         {(o.deliveryProposals??[]).toReversed().map(d=><div className="list-row" key={d.id}><span>{labelDay(d.date)} · {d.reason}</span><Status value={d.state}/></div>)}
         <Form submit="Propose later delivery" variant="secondary" onSubmit={f=>s.perform('proposeDelivery',{date:string(f,'date'),reason:string(f,'reason')})}>
@@ -179,11 +181,14 @@ function FeasibilityCard({data:f}:{data:Feasibility}){
 }
 function CostCard({value:c}:{value:Cost}){return <><DataPairs data={[[ 'Raw materials',money(c.raw)],['Direct labour',money(c.direct)],['Support labour',money(c.support)],['Other costs',money(c.other)],['Total cost',money(c.totalCost)],['Break-even',money(c.minimum)],['Recommended base',money(c.recommended)],['Proposed base',money(c.base)],['Buyer fee (2%)',money(c.buyerFee)],['SHG fee (3%)',money(c.sellerFee)],['Buyer total',money(c.buyerTotal)],['SHG proceeds',money(c.sellerProceeds)],['Expected surplus',money(c.surplus)],['New procurement',money(c.procurement)],['Advance funding gap',money(c.cashGap)],['Advance option',c.partial?money(c.advance)+' + '+money(c.balance):'Full prepaid required']]}/>
   {c.base<c.minimum?<p className="feedback error">Below break-even. Revise the base price before sending a quote.</p>:c.base<c.recommended?<p className="feedback">The price covers estimated costs and falls below the target margin.</p>:null}</>}
-function BatchReview({b,s,checklist,canCollect,canInspect,canRework=false}:{b:Omit<Batch,'inspections'> & {inspections:Omit<Batch['inspections'][number],'reviewer'>[]};s:Subject;checklist:string[];canCollect:boolean;canInspect:boolean;canRework?:boolean}){
+function BatchReview({b,s,checklist,canCollect,canInspect,canRework=false,canCorrect=false}:{b:Omit<Batch,'inspections'> & {inspections:Omit<Batch['inspections'][number],'reviewer'>[]};s:Subject;checklist:string[];canCollect:boolean;canInspect:boolean;canRework?:boolean;canCorrect?:boolean}){
+  const t=useL();
   const reworkDue=b.rework-(b.reworkSubmitted??0);
+  const last=b.inspections.at(-1);
   return <details className="record"><summary>Batch {b.id.slice(0,8)} · {b.quantity} units <Badge>{b.accepted} accepted</Badge></summary>
     <p>{b.pending} pending · {b.rework} rework · {b.rejected} rejected · {b.collected} collected</p>{b.note&&<p>{b.note}</p>}
     {b.inspections.map(i=><p className="muted" key={i.id}>{labelDay(i.time)} · {i.source} · {i.accepted} accepted · {i.rework} rework · {i.rejected} rejected {i.defect?'· '+i.defect:''}</p>)}
+    {b.inspections.flatMap(i=>i.corrections??[]).map(change=><p className="muted" key={change.id}>{labelDay(change.time)} · Inspection corrected · {change.reason}</p>)}
     {b.reworkLog?.map(r=><p className="muted" key={r.id}>{labelDay(r.time)} · {r.units} resubmitted · {r.note}</p>)}
     {reworkDue>0&&<p className="feedback">{reworkDue} units await member rework.</p>}
     {canRework&&reworkDue>0&&<Form submit="Submit completed rework" onSubmit={f=>s.perform('submitRework',{batchId:b.id,units:num(f,'units'),note:string(f,'note'),syncKey:crypto.randomUUID()})}><Field label="Reworked units" name="units" type="number" min="1" max={reworkDue} required/><Field label="Notes" name="note"/></Form>}
@@ -192,6 +197,19 @@ function BatchReview({b,s,checklist,canCollect,canInspect,canRework=false}:{b:Om
       <Field label="Accepted units" name="accepted" min="0" type="number" defaultValue="0" required/><Field label="Rework units" name="rework" min="0" type="number" defaultValue="0" required/><Field label="Rejected units" name="rejected" min="0" type="number" defaultValue="0" required/><Field label="Defect reason" name="defect"/></div>
       <div className="checks">{checklist.map(c=><label key={c} className="check"><input name="check" type="checkbox" value={c} required/>{c}</label>)}</div></Form>}
     {canCollect&&b.accepted>b.collected&&<Form key={b.accepted-b.collected} submit="Consolidate accepted units" variant="secondary" onSubmit={f=>s.perform('collect',{batchId:b.id,units:num(f,'units')})}><Field label="Units" name="units" type="number" min="1" max={b.accepted-b.collected} defaultValue={b.accepted-b.collected} required/></Form>}
+    {canCorrect&&last&&b.collected===0&&!(b.reworkLog??[]).some(r=>r.time>=(last.corrections?.at(-1)?.time??last.time))&&<details>
+      <summary>{t('Correct latest inspection')}</summary>
+      <Form key={last.corrections?.length??0} submit="Save inspection correction" variant="secondary" onSubmit={f=>s.perform('correctInspection',{
+        batchId:b.id,inspectionId:last.id,accepted:num(f,'correctAccepted'),rework:num(f,'correctRework'),rejected:num(f,'correctRejected'),
+        defect:string(f,'correctDefect'),reason:string(f,'reason'),
+      })}>
+        <div className="form-grid"><Field label="Corrected accepted units" name="correctAccepted" type="number" min="0" defaultValue={last.accepted} required/>
+          <Field label="Corrected rework units" name="correctRework" type="number" min="0" defaultValue={last.rework} required/>
+          <Field label="Corrected rejected units" name="correctRejected" type="number" min="0" defaultValue={last.rejected} required/>
+          <Field label="Corrected defect description" name="correctDefect" defaultValue={last.defect}/></div>
+        <Area label="Reason" name="reason" required/>
+      </Form>
+    </details>}
   </details>;
 }
 function SupportForm({s,people}:{s:Subject;people:{id:string;name:string}[]}){
@@ -253,13 +271,21 @@ function MemberOrder({data,status,...s}:Subject&{data:Member;status:Order['statu
     {!!data.quality.observations&&<Panel title="Your quality records"><DataPairs data={[
       ['Physical inspections',data.quality.observations],['First-pass acceptance',data.quality.firstPass===null?'—':Math.round(data.quality.firstPass*100)+'% ('+data.quality.firstUnits+')'],
       ['Tasks completed on time',data.quality.onTimeTasks+' / '+data.quality.completedTasks],
-    ]}/></Panel>}
+    ]}/><QualityHistory rows={data.quality.history}/></Panel>}
     {status==='production'&&<Panel title="Contribution records"><SupportForm s={s} people={[]}/></Panel>}
     {p&&<Panel title="Payout review" aside={<Status value={p.state}/>}><DataPairs data={[[t('Your proposed amount'),money(p.own,lang)],['Group total',money(p.total,lang)],['Approvals',p.approvals+' / '+p.voters],['Version',p.version]]}/>
       <ReadAloud lang={lang} text={t('Payout review')+'. '+t('Your proposed amount')+' '+money(p.own,lang)+'. '+t(p.state)}/>
       {p.state==='review'&&<>{p.voted===undefined?<div className="action-row"><Form submit="Approve payout" onSubmit={()=>s.perform('vote',{payoutId:p.id,approve:true})}/><Form submit="Vote against" variant="secondary" onSubmit={()=>s.perform('vote',{payoutId:p.id,approve:false})}/></div>:<p>{p.voted?'Approval recorded.':'Opposition recorded.'}</p>}
         <details><summary>{t('Raise a dispute')}</summary><Form submit="Submit" onSubmit={f=>s.perform('dispute',{payoutId:p.id,reason:string(f,'reason')})}><Area label="Reason" name="reason" defaultValue={p.dispute} required/></Form></details></>}</Panel>}
   </>;
+}
+function QualityHistory({rows}:{rows:Member['quality']['history']}){
+  const t=useL(),{lang}=useContext(Locale);
+  const dateFormat=new Intl.DateTimeFormat(lang==='hi'?'hi-IN':'en-IN',{dateStyle:'medium',timeZone:'Asia/Kolkata'});
+  return rows.length?<details><summary>{t('Quality history')}</summary>{rows.map(row=><div className="list-row" key={row.date}>
+    <strong>{dateFormat.format(new Date(row.date))}</strong>
+    <span>{t('Accepted units')} {row.accepted} · {t('Rework units')} {row.rework} · {t('Rejected units')} {row.rejected}</span>
+  </div>)}</details>:null;
 }
 function ProgressEditor({task,s,title,active}:{task:Task;s:Subject;title:string;active:boolean}){
   const language=useContext(Locale).lang,t=useL();

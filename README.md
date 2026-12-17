@@ -16,16 +16,16 @@ Open [Womenova on localhost](http://localhost:4173). The local database is creat
 
 ## Demo accounts
 
-Each account uses **[provided in local configuration]**. All identities, groups and records in the seed are fictional.
+Get the shared local test password through the project owner's private handoff. All identities, groups and records in the seed are fictional.
 
 | Role | Email |
 | --- | --- |
 | Buyer | buyer@womenova.demo |
 | SHG Leader | leader@womenova.demo |
 | SHG Member | member@womenova.demo |
-| Unaffiliated SHG Member | applicant@womenova.demo |
+| SHG Member awaiting membership (test fixture) | applicant@womenova.demo |
 
-See [demo walkthrough](docs/DEMO_SCRIPT.md), [functionality audit](docs/FUNCTIONALITY_AUDIT.md), [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [deployment](docs/DEPLOYMENT.md) and [security and rollout boundaries](docs/SECURITY_AND_LIVE_LAUNCH.md).
+See the [approved requirements](docs/requirements/APPROVED_UPDATES.md), [demo walkthrough](docs/DEMO_SCRIPT.md), [functionality audit](docs/FUNCTIONALITY_AUDIT.md), [research notes](docs/RESEARCH.md), [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [deployment](docs/DEPLOYMENT.md) and [security and rollout boundaries](docs/SECURITY_AND_LIVE_LAUNCH.md).
 
 ## Verification commands
 

@@ -2,14 +2,15 @@ import { useState } from 'react';
 import { indiaDay, money } from '../../../packages/shared/model.ts';
 import type { Material, Product } from '../../../packages/shared/model.ts';
 import { api, currency, list, num, string } from './api.ts';
-import { Area, Badge, Button, Choice, Empty, Field, Form, PageTitle, Panel, Status } from './ui.tsx';
+import { Area, Badge, Button, Choice, Empty, Field, Form, PageTitle, Panel, Status, useL } from './ui.tsx';
 import type { WorkProps } from './workspace.tsx';
 
 export function ManageGroup({data,reload}:WorkProps) {
+  const t=useL();
   const l=data.leader;if(!l)return <Empty/>;
   const g=l.group;
   return <><PageTitle name="Members & group" description="Review membership, confirm skills and configure group capacity."/>
-    <Panel title={g.name} aside={<Badge>{g.duplicate?'Possible duplicate':'Self-declared demo group'}</Badge>}>
+    <Panel title={g.name} aside={<Badge>{t(g.duplicate?'Possible duplicate':'Self-declared SHG')}</Badge>}>
       <div className="list-row"><div><strong>Join code</strong><small>{g.joinCode}</small></div><Form submit="Rotate join code" variant="secondary" onSubmit={async()=>{await api('/groups/new-code',{});await reload()}}/></div>
       <Form submit="Save group" onSubmit={async f=>{await api('/groups/profile',{name:string(f,'name'),location:string(f,'location'),category:string(f,'category'),description:string(f,'description'),
         requiredSkills:list(f,'skills'),equipment:list(f,'equipment'),equipmentCapacity:Object.fromEntries(list(f,'equipmentCapacity').map(entry=>{
@@ -65,7 +66,7 @@ function ProductForm({product:p,inventory,save}:{product?:Product;inventory:Mate
     <div className="form-grid"><Field label="Product name" name="name" defaultValue={p?.name} required/><Field label="Category" name="category" defaultValue={p?.category} required/><Field label="Bulk minimum" name="minimum" type="number" min="1" defaultValue={p?.minimum??25} required/>
       <Field label="Indicative price (₹/unit)" name="price" type="number" min=".01" step=".01" defaultValue={p?p.price/100:100} required/><Field label="Support labour (₹/unit)" name="support" type="number" min="0" step=".01" defaultValue={(p?.supportPerUnit??0)/100} required/>
       <Field label="Other costs (₹/unit)" name="other" type="number" min="0" step=".01" defaultValue={(p?.otherPerUnit??0)/100} required/><Field label="Customization" name="customization" defaultValue={p?.customization}/><Field label="Specifications" name="specs" defaultValue={p?.specs}/>
-      <Choice label="Demo image" name="image" defaultValue={p?.image??''}><option value="">No image</option><option value="/images/totes.webp">Jute totes</option><option value="/images/linen.webp">Table linen</option><option value="/images/candles.webp">Candles</option></Choice></div>
+      <Choice label="Illustrative product image" name="image" defaultValue={p?.image??''}><option value="">No image</option><option value="/images/totes.webp">Jute totes</option><option value="/images/linen.webp">Table linen</option><option value="/images/candles.webp">Candles</option></Choice></div>
     <Area label="Description" name="description" defaultValue={p?.description} required/><Field label="Inspection checklist, comma-separated" name="checklist" defaultValue={p?.checklist.join(', ')??'Dimensions, Finish, Correct design'} required/>
     <fieldset><legend>Bill of materials</legend>{Array.from({length:materialsCount},(_,i)=><div className="form-grid" key={i}><Choice label={'Material '+(i+1)} name={'material'+i} defaultValue={p?.materials[i]?.materialId}>{inventory.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</Choice>
       <Field label="Units per product" name={'quantity'+i} type="number" min="1" defaultValue={p?.materials[i]?.quantity??1} required/></div>)}

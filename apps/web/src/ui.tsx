@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, createContext, useContext } from 'react';
 import type { FormEvent, ReactNode, InputHTMLAttributes } from 'react';
-import { ArrowUpRight, CircleAlert, Layers3, LoaderCircle } from 'lucide-react';
+import { ArrowUpRight, CircleAlert, LoaderCircle } from 'lucide-react';
 import { Link } from 'react-router';
 import { err } from './api.ts';
 import type { Language } from '../../../packages/shared/model.ts';
@@ -8,7 +8,7 @@ import { hindiWorkspace } from './hindi.ts';
 
 const translations:Record<string,string>={
   ...hindiWorkspace,
-  'Overview':'अवलोकन','Marketplace':'बाज़ार','Research':'शोध','Sign in':'साइन इन','Sign out':'साइन आउट',
+  'Overview':'अवलोकन','Marketplace':'बाज़ार','Sign in':'साइन इन','Sign out':'साइन आउट',
   'My orders':'मेरे ऑर्डर','Orders':'ऑर्डर','Home':'होम','Work':'काम','Earnings':'कमाई','Profile':'प्रोफ़ाइल',
   'My group':'मेरा समूह','Discover groups':'समूह खोजें','Notifications':'सूचनाएँ','Assistant':'सहायक',
   'Email':'ईमेल','Password':'पासवर्ड','Name':'नाम','Phone':'फ़ोन','Location':'स्थान','Save profile':'प्रोफ़ाइल सहेजें',
@@ -58,7 +58,7 @@ const translations:Record<string,string>={
 };
 export const Locale=createContext<{lang:Language; setLang:(value:Language)=>void}>({lang:'en',setLang:()=>{}});
 export const useL=()=>{const {lang}=useContext(Locale);return (label:string)=>lang==='hi'?(translations[label]??label):label};
-export function Brand(){return <Link className="brand" to="/" aria-label="Womenova home"><span className="brand-icon"><Layers3 size={20}/></span>Womenova<span className="brand-period">.</span></Link>}
+export function Brand({to='/'}:{to?:string}){return <Link className="brand" to={to} aria-label={to==='/'?'Womenova home':'Womenova workspace'}><img className="brand-icon" src="/womenova-mark.svg" width={40} height={40} alt=""/><span className="brand-name">Womenova</span></Link>}
 export function Button({children,variant='',...props}:React.ButtonHTMLAttributes<HTMLButtonElement>&{variant?:string}) {
   return <button {...props} className={('button '+variant+' '+(props.className??'')).trim()}>{children}</button>;
 }

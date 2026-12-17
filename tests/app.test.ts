@@ -201,11 +201,46 @@ test('protected preview requires its own browser authentication while health and
     assert.equal(unauthenticated.status,401);
     assert.match(unauthenticated.headers.get('www-authenticate')??'',/Basic/);
     const authorization='Basic '+Buffer.from('womenova:'+token).toString('base64');
-    const catalog=await fetch(origin+'/api/v1/catalog',{headers:{Authorization:authorization}});
+    const previewOnly=await fetch(origin+'/api/v1/catalog',{headers:{Authorization:authorization}});
+    assert.equal(previewOnly.status,401);
+    const login=await fetch(origin+'/api/v1/auth/login',{method:'POST',headers:{Authorization:authorization,'Content-Type':'application/json'},
+      body:JSON.stringify({email:'buyer@womenova.demo',password:demoPassword})});
+    assert.equal(login.status,200);
+    const cookie=login.headers.get('set-cookie')?.split(';')[0];
+    assert.ok(cookie);
+    const catalog=await fetch(origin+'/api/v1/catalog',{headers:{Authorization:authorization,Cookie:cookie}});
     assert.equal(catalog.status,200);
     assert.ok((await catalog.json()).products.length>=3);
     assert.equal((await fetch(origin+'/api/v1/health')).status,200);
     const webhook=await fetch(origin+'/api/v1/webhooks/razorpay',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
     assert.equal(webhook.status,400);
   } finally {await new Promise<void>(resolve=>{preview.close(()=>resolve());preview.closeAllConnections()})}
+});
+
+test('local preview accepts same-port loopback origins while rejecting foreign, cross-site and non-JSON writes',async()=>{
+  const originalOrigin=process.env.APP_ORIGIN;
+  process.env.APP_ORIGIN='http://localhost:4180';
+  const preview=buildApp(store,{demo:true}).listen(0,'127.0.0.1');
+  if(originalOrigin===undefined) delete process.env.APP_ORIGIN; else process.env.APP_ORIGIN=originalOrigin;
+  if(!preview.listening)await once(preview,'listening');
+  const origin='http://127.0.0.1:'+(preview.address() as AddressInfo).port;
+  const submit=(headers:Record<string,string>)=>fetch(origin+'/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json',...headers},
+    body:JSON.stringify({email:'buyer@womenova.demo',password:demoPassword})});
+  try {
+    for(const host of ['localhost','127.0.0.1','[::1]']) assert.equal((await submit({Origin:'http://'+host+':4180','Sec-Fetch-Site':'same-origin'})).status,200);
+    for(const denied of ['http://localhost:4181','https://localhost:4180','http://example.test:4180','null']) assert.equal((await submit({Origin:denied})).status,403);
+    assert.equal((await submit({Origin:'http://localhost:4180','Sec-Fetch-Site':'cross-site'})).status,403);
+    assert.equal((await submit({Origin:'http://localhost:4180','Content-Type':'text/plain'})).status,415);
+  } finally {await new Promise<void>(resolve=>{preview.close(()=>resolve());preview.closeAllConnections()})}
+});
+
+test('catalog, discovery and assistant require a session, and marketplace endpoints require a buyer',async()=>{
+  const guest=new Client(),buyer=await new Client().user('buyer'),leader=await new Client().user('leader'),member=await new Client().user('member');
+  for(const path of ['/catalog','/discovery?q=jute']) {
+    await guest.call(path,undefined,401);
+    await leader.call(path,undefined,403);
+    await member.call(path,undefined,403);
+    await buyer.call(path);
+  }
+  await guest.call('/assistant',{query:'Find jute',language:'en'},401);
 });

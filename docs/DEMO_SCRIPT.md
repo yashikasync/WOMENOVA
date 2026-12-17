@@ -1,6 +1,6 @@
 # Demo walkthrough
 
-Use separate browser profiles or contexts for Buyer, SHG Leader, SHG Member and unaffiliated member. Credentials appear in the README and the website Help page. The applications use one backend in all contexts.
+Use separate browser profiles or contexts for Buyer, SHG Leader and SHG Member. Find the test credentials in the [team README](../README.md). Each role uses the same backend. A member who has yet to join a group uses the SHG Member sign-in.
 
 1. On phone, sign in as Buyer. Browse the marketplace or search the assistant for 500 jute totes. The pre-existing 500-unit request also appears under My orders.
 2. As Gulmohar leader, open the request and review the Promise Engine. Try a ₹40,000 quote in costing. The pricing engine flags it below break-even. At ₹50,000 base the buyer fee is ₹1,000, SHG fee ₹1,500, buyer total ₹51,000 and expected SHG surplus ₹8,500.

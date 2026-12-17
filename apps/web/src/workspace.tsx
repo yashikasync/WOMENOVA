@@ -1,12 +1,12 @@
 import { useContext, useEffect, useState } from 'react';
-import { Bell, ChartNoAxesCombined, ChevronRight, ClipboardList, Grid2X2, House, Landmark, LogOut, Menu, Package, Settings, ShoppingBag, Sparkles, UserRound, Users, Wallet, Warehouse, X } from 'lucide-react';
+import { ArrowLeft, Bell, ChartNoAxesCombined, ChevronRight, ClipboardList, Grid2X2, House, Landmark, LogOut, Menu, Package, Settings, ShoppingBag, Sparkles, UserRound, Users, Wallet, Warehouse, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { Link, NavLink, Route, Routes, useNavigate } from 'react-router';
+import { Link, NavLink, Route, Routes, useNavigate, useParams } from 'react-router';
 import { defaultSkills, money } from '../../../packages/shared/model.ts';
-import type { Profile } from '../../../packages/shared/model.ts';
+import type { Profile, PublicGroup } from '../../../packages/shared/model.ts';
 import type { workspace } from '../../api/views.ts';
 import { api, err, num, string } from './api.ts';
-import { GroupCard, LanguageToggle } from './public.tsx';
+import { GroupCard, GroupPage, LanguageToggle, Marketplace, ProductPage } from './public.tsx';
 import { Area, Badge, Brand, Button, Choice, Empty, ErrorText, Field, Form, Go, Loading, Locale, PageTitle, Panel, ReadAloud, Status, useL, useResource } from './ui.tsx';
 import { Assistant, clearDrafts } from './voice.tsx';
 import { Inventory, ManageCatalog, ManageGroup } from './leader.tsx';
@@ -16,7 +16,7 @@ import { forgetOfflineMember, rememberOfflineMember } from './offline.tsx';
 export type Desk=ReturnType<typeof workspace>;
 export type WorkProps={data:Desk;user:Profile;reload:()=>Promise<void>;setUser:(p:Profile)=>void};
 type Item=[string,string,LucideIcon];
-const buyerNav:Item[]=[['Overview','',House],['Marketplace','/marketplace',ShoppingBag],['My orders','orders',ClipboardList],['Profile','profile',UserRound]];
+const buyerNav:Item[]=[['Overview','',House],['Marketplace','marketplace',ShoppingBag],['My orders','orders',ClipboardList],['Profile','profile',UserRound]];
 const leaderNav:Item[]=[['Overview','',Grid2X2],['Orders','orders',ClipboardList],['Members & group','group',Users],['Catalog','catalog',Package],['Inventory','inventory',Warehouse],['Digital Twin','twin',ChartNoAxesCombined],['Financials','finance',Landmark],['Trust Ledger','ledger',Settings],['Profile','profile',UserRound]];
 const memberNav:Item[]=[['Home','',House],['Work','orders',ClipboardList],['Earnings','earnings',Wallet],['Profile','profile',UserRound],['My group','group',Users]];
 
@@ -32,48 +32,59 @@ export function Workspace({user,setUser}:{user:Profile;setUser:(p:Profile|null)=
     if(user.groupId)rememberOfflineMember(user.id);else forgetOfflineMember();
   },[user.id,user.groupId,user.role]);
   const nav=user.role==='buyer'?buyerNav:user.role==='leader'?leaderNav:memberNav;
+  const memberAwaitingApproval=user.role==='member'&&!user.groupId;
   const visibleNav=nav.filter(([_,path])=>user.role!=='member'||user.groupId||!['orders','earnings'].includes(path));
-  const route=(path:string)=>path.startsWith('/')?path:'/workspace'+(path?'/'+path:'');
+  const route=(path:string)=>'/workspace'+(path?'/'+path:'');
+  const navLabel=(label:string,path:string)=>t(memberAwaitingApproval&&path==='group'?'Find a group':label);
   const unread=data?.notifications.filter(n=>!n.read).length??0;
   async function logout(){try{await api('/auth/logout',{});clearDrafts(user.id);forgetOfflineMember();setUser(null);go('/signin')}catch(e){setExitError(err(e))}}
   const children=data?{data,user,reload,setUser}:undefined;
-  return <div className={'workspace '+user.role}><header className="desk-header"><div className="desk-brand"><Brand/><Badge>Demo</Badge></div>
+  return <div className={'workspace '+user.role}><header className="desk-header"><div className="desk-brand"><Brand to="/workspace"/></div>
     <div className="desk-top-actions"><LanguageToggle/><NavLink className="icon-button" to="/workspace/assistant" aria-label={t('Assistant')}><Sparkles size={20}/></NavLink>
       <NavLink className="icon-button notification-icon" to="/workspace/notifications" aria-label={t('Notifications')+(unread?' '+unread:'')}><Bell size={20}/>{unread>0&&<i>{unread}</i>}</NavLink>
-      <Button variant="icon-button mobile-menu" onClick={()=>setMenu(v=>!v)} aria-expanded={menu} aria-label="Toggle navigation">{menu?<X size={22}/>:<Menu size={22}/>}</Button></div></header>
+      <Button variant="icon-button mobile-menu" onClick={()=>setMenu(v=>!v)} aria-expanded={menu} aria-controls="workspace-menu" aria-label={t('Toggle navigation')}>{menu?<X size={22}/>:<Menu size={22}/>}</Button></div></header>
     <aside className={'desk-sidebar '+(menu?'open':'')}><div className="desk-identity"><span>{user.name.slice(0,1).toUpperCase()}</span><div><strong>{user.name}</strong><small>{t(user.role==='leader'?'SHG Leader':user.role==='member'?'SHG Member':'Buyer')}</small></div></div>
-      <nav aria-label="Workspace navigation">{visibleNav.map(([label,path,Icon])=><NavLink key={path} to={route(path)} end={!path} onClick={()=>setMenu(false)}><Icon size={19}/> {t(label)}</NavLink>)}</nav>
+      <nav id="workspace-menu" aria-label="Workspace navigation">{visibleNav.map(([label,path,Icon])=><NavLink key={path} to={route(path)} end={!path} onClick={()=>setMenu(false)}><Icon size={19}/> {navLabel(label,path)}</NavLink>)}</nav>
       <Button variant="desk-logout" onClick={()=>void logout()}><LogOut size={18}/> {t('Sign out')}</Button><ErrorText message={exitError}/></aside>
     <div className="desk-content"><ErrorText message={error}/>{children?<Routes>
-      <Route index element={<Overview {...children}/>}/><Route path="orders" element={user.role==='member'&&!user.groupId?<MemberGroup {...children}/>:<OrderList {...children}/>}/>
-      <Route path="orders/:id" element={<OrderPage user={user} reloadDesk={reload}/>}/>
+      <Route index element={<Overview {...children}/>}/><Route path="orders" element={memberAwaitingApproval?<MembershipRequired/>:<OrderList {...children}/>}/>
+      <Route path="orders/:id" element={memberAwaitingApproval?<MembershipRequired/>:<OrderPage user={user} reloadDesk={reload}/>}/>
       <Route path="profile" element={<ProfilePage {...children}/>}/>
-      <Route path="group" element={user.role==='leader'?<ManageGroup {...children}/>:user.role==='member'?<MemberGroup {...children}/>:<Empty/>}/>
-      <Route path="catalog" element={<ManageCatalog {...children}/>}/>
-      <Route path="inventory" element={<Inventory {...children}/>}/>
-      <Route path="twin" element={<Twin {...children}/>}/><Route path="finance" element={<Financials {...children}/>}/>
-      <Route path="ledger" element={<Ledger {...children}/>}/><Route path="earnings" element={<Earnings {...children}/>}/>
+      <Route path="marketplace" element={user.role==='buyer'?<Marketplace/>:<WorkspaceDenied/>}/>
+      <Route path="marketplace/products/:id" element={user.role==='buyer'?<ProductPage/>:<WorkspaceDenied/>}/>
+      <Route path="marketplace/groups/:id" element={user.role==='buyer'?<GroupPage/>:<WorkspaceDenied/>}/>
+      <Route path="group" element={user.role==='leader'?<ManageGroup {...children}/>:user.role==='member'?<MemberGroup {...children}/>:<WorkspaceDenied/>}/>
+      <Route path="group/:id" element={user.role==='member'?<MemberGroupDetail {...children}/>:<WorkspaceDenied/>}/>
+      <Route path="catalog" element={user.role==='leader'?<ManageCatalog {...children}/>:<WorkspaceDenied/>}/>
+      <Route path="inventory" element={user.role==='leader'?<Inventory {...children}/>:<WorkspaceDenied/>}/>
+      <Route path="twin" element={user.role==='leader'?<Twin {...children}/>:<WorkspaceDenied/>}/>
+      <Route path="finance" element={user.role==='leader'?<Financials {...children}/>:<WorkspaceDenied/>}/>
+      <Route path="ledger" element={user.role==='leader'?<Ledger {...children}/>:<WorkspaceDenied/>}/>
+      <Route path="earnings" element={user.role!=='member'?<WorkspaceDenied/>:memberAwaitingApproval?<MembershipRequired/>:<Earnings {...children}/>}/>
       <Route path="assistant" element={<><PageTitle name="Voice and text assistant"/><Panel><Assistant refresh={reload}/></Panel></>}/>
       <Route path="notifications" element={<><PageTitle name="Notifications"/><Panel>{children.data.notifications.length?<div className="stack">
         <Form submit="Mark all read" variant="secondary" onSubmit={async()=>{await api('/notifications/read',{});await reload()}}/>
         {children.data.notifications.map(n=><Link className="list-row" key={n.id} to={n.link}><div><strong>{n.label}</strong><small>{new Date(n.time).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'})}</small></div>{!n.read&&<Badge>New</Badge>}</Link>)}</div>:<Empty/>}</Panel></>}/>
       <Route path="*" element={<Empty>Workspace page not found.</Empty>}/>
     </Routes>:error?null:<Loading/>}</div>
-    {user.role==='member'&&<nav className="bottom-nav" aria-label="Member quick navigation">{(user.groupId?memberNav.slice(0,4):[memberNav[0],memberNav[4],memberNav[3]]).map(([label,path,Icon])=><NavLink key={path} to={route(path)} end={!path}><Icon size={20}/>{t(label)}</NavLink>)}</nav>}
+    {user.role==='member'&&<nav className="bottom-nav" aria-label="Member quick navigation">{(user.groupId?memberNav.slice(0,4):[memberNav[0],memberNav[4],memberNav[3]]).map(([label,path,Icon])=><NavLink key={path} to={route(path)} end={!path}><Icon size={20}/>{navLabel(label,path)}</NavLink>)}</nav>}
   </div>;
 }
+
+function WorkspaceDenied(){const t=useL();return <><PageTitle name="Access restricted" description="This page belongs to a different role."/><Go to="/workspace">{t('Open workspace')}</Go></>}
+function MembershipRequired(){const t=useL();return <><PageTitle name="Join a group to continue" description="Your SHG leader must approve your membership before work and earnings are available."/><Go to="/workspace/group">{t('Find a group')}</Go></>}
 
 function Overview(props:WorkProps) {
   const {data,user}=props,t=useL();
   const open=data.orders.filter(o=>!['completed','cancelled','declined'].includes(o.status));
   if(user.role==='member') {
     const member=data.member;
-    return <><PageTitle kicker="WOMENOVA WORKSPACE" name={user.groupId?'Home':'Discover groups'} description={user.groupId?data.group?.name:'Find a group or apply with a join code.'}/>
+    return <><PageTitle name={user.groupId?'Home':'Discover groups'} description={user.groupId?data.group?.name:'Apply to a group near you or use a code from your SHG leader.'}/>
       {user.groupId?<><div className="metrics"><Metric name="Work invitations" value={member?.invitations.length??0}/><Metric name="Accepted tasks" value={member?.tasks.filter(x=>x.done<x.units).length??0}/><Metric name="Verified earnings" value={money(data.earnings.reduce((n,e)=>n+e.earned,0))}/></div>
       <Panel title="Work invitations" aside={<Go variant="quiet" to="/workspace/orders">{t('Work')}</Go>}>{member?.invitations.length?member.invitations.map(i=><Link key={i.id} to={'/workspace/orders/'+i.orderId} className="list-row"><div><strong>{i.product}</strong><small>{i.units} {t('Units')} · {money(i.rate)} / unit</small></div><ChevronRight size={19}/></Link>):<Empty>No pending invitations.</Empty>}</Panel><Panel title="Accepted tasks">{member?.tasks.length?member.tasks.map(i=><Link key={i.id} className="list-row" to={'/workspace/orders/'+i.orderId}><div><strong>{i.stageName}</strong><small>{i.done}/{i.units} · {i.end}</small></div><ChevronRight size={19}/></Link>):<Empty>No active tasks.</Empty>}</Panel></>:<MemberGroup {...props} nested/>}</>;
   }
-  return <><PageTitle kicker={user.role==='leader'?'SHG LEADER WORKSPACE':'BUYER WORKSPACE'} name={'Hello, '+user.name.split(' ')[0]} description={data.group?.name??'Your bulk requests, verified payments and delivery updates.'}
-    aside={user.role==='buyer'?<Go to="/marketplace" arrow>{t('Marketplace')}</Go>:<Badge>Self-declared demo group</Badge>}/>
+  return <><PageTitle name={'Hello, '+user.name.split(' ')[0]} description={data.group?.name??'Your bulk requests and deliveries.'}
+    aside={user.role==='buyer'?<Go to="/workspace/marketplace" arrow>{t('Marketplace')}</Go>:<Badge>{t('Self-declared SHG')}</Badge>}/>
     <div className="metrics"><Metric name="Open orders" value={open.length}/><Metric name={user.role==='leader'?'Active members':'Delivered orders'} value={data.leader?.members.length??data.orders.filter(o=>o.status==='completed').length}/><Metric name={user.role==='leader'?'Collected units':'Ready to ship'} value={user.role==='leader'?data.orders.reduce((n,o)=>n+o.collected,0):data.orders.filter(o=>o.status==='ready').length}/></div>
     {user.role==='leader'&&data.leader&&<Panel title="Production overview"><ProductionChart orders={open}/></Panel>}
     <Panel title={user.role==='leader'?'Orders':'My orders'} aside={<Go to="/workspace/orders" variant="quiet" arrow>View all</Go>}><OrderRows orders={data.orders.slice().reverse().slice(0,5)}/></Panel>
@@ -81,7 +92,7 @@ function Overview(props:WorkProps) {
 }
 function Metric({name,value}:{name:string;value:string|number}){const t=useL();return <div className="metric"><span>{t(name)}</span><strong>{value}</strong></div>}
 function OrderRows({orders}:{orders:Desk['orders']}){return orders.length?<div>{orders.map(o=><Link key={o.id} className="list-row order-row" to={'/workspace/orders/'+o.id}><div><strong>{o.product}</strong><small>{o.quantity} units · {o.date}</small></div><Status value={o.status}/><ChevronRight size={18}/></Link>)}</div>:<Empty/>}
-function OrderList({data,user}:WorkProps){return <><PageTitle name={user.role==='buyer'?'My orders':user.role==='leader'?'Orders':'Work'} aside={user.role==='buyer'?<Go to="/marketplace" arrow>Explore products</Go>:undefined}/>
+function OrderList({data,user}:WorkProps){const t=useL();return <><PageTitle name={user.role==='buyer'?'My orders':user.role==='leader'?'Orders':'Work'} aside={user.role==='buyer'?<Go to="/workspace/marketplace" arrow>{t('Explore products')}</Go>:undefined}/>
   <Panel title={user.role==='member'?'Work invitations':'All orders'}><OrderRows orders={data.orders.slice().reverse()}/></Panel></>}
 
 function ProfilePage({user,setUser,reload}:WorkProps) {
@@ -103,17 +114,34 @@ function ProfilePage({user,setUser,reload}:WorkProps) {
 }
 function MemberGroup({data,user,reload,setUser,nested=false}:WorkProps&{nested?:boolean}){
   const [location,setLocation]=useState(''),[category,setCategory]=useState(''),[skill,setSkill]=useState('');
+  const t=useL();
   const results=data.groups.filter(g=>g.open&&g.location.toLowerCase().includes(location.toLowerCase())&&(!category||g.category===category)&&(!skill||g.requiredSkills.some(s=>s.toLowerCase().includes(skill.toLowerCase()))));
   return <>{!nested&&<PageTitle name={user.groupId?'My group':'Discover groups'}/>}
     {user.groupId&&data.group?<Panel title={data.group.name} sub={data.group.location}><p>{data.group.description}</p><Form submit="Leave group" variant="secondary" onSubmit={async()=>{if(!confirm('End your active group membership?'))return;await api('/groups/leave',{});setUser({...user,groupId:undefined});await reload()}}/></Panel>:<>
     <Panel title="Join with code"><Form submit="Request to join" onSubmit={async f=>{await api('/groups/apply',{code:string(f,'code'),message:string(f,'message')});await reload()}}>
       <div className="form-grid"><Field label="Join code" name="code" required/><Field label="Message" name="message"/></div></Form></Panel>
-    <Panel title="Discover groups"><div className="form-grid"><Field label="Filter by location" value={location} onChange={e=>setLocation(e.target.value)}/><Choice label="Filter by category" value={category} onChange={e=>setCategory(e.target.value)}><option value="">Any category</option>{[...new Set(data.groups.map(g=>g.category))].map(c=><option key={c}>{c}</option>)}</Choice>
+    <Panel title="Discover groups"><div className="form-grid"><Field label="Filter by location" value={location} onChange={e=>setLocation(e.target.value)}/><Choice label="Filter by category" value={category} onChange={e=>setCategory(e.target.value)}><option value="">{t('Any category')}</option>{[...new Set(data.groups.filter(g=>g.open).map(g=>g.category))].map(c=><option key={c}>{c}</option>)}</Choice>
       <Field label="Filter by skill" value={skill} onChange={e=>setSkill(e.target.value)}/></div></Panel>
-    <div className="card-grid">{results.map(g=><GroupCard key={g.id} group={g}>{data.member?.applications.some(a=>a.groupId===g.id&&a.status==='pending')?<Badge>Application pending</Badge>:
-      <Form submit="Apply to join" variant="secondary" onSubmit={async f=>{await api('/groups/apply',{groupId:g.id,message:string(f,'message')});await reload()}}><Field label="Message" name="message"/></Form>}</GroupCard>)}</div>{!results.length&&<Empty>No open groups match your filters.</Empty>}</>}
+    <div className="card-grid">{results.map(g=><GroupCard key={g.id} group={g} to={'/workspace/group/'+g.id}><MembershipApplication group={g} data={data} reload={reload}/></GroupCard>)}</div>{!results.length&&<Empty>No open groups match your filters.</Empty>}</>}
     <Panel title="My applications">{data.member?.applications.length?data.member.applications.map(a=><div className="list-row" key={a.id}><div><strong>{data.groups.find(g=>g.id===a.groupId)?.name}</strong><small>{a.reason||a.message}</small></div><Status value={a.status}/>
       {a.status==='pending'&&<Form submit="Withdraw" variant="quiet" onSubmit={async()=>{await api('/groups/applications/'+a.id,{decision:'withdrawn',reason:''});await reload()}}/>}</div>):<Empty/>}</Panel></>;
+}
+function MembershipApplication({group,data,reload}:{group:PublicGroup;data:Desk;reload:WorkProps['reload']}) {
+  const t=useL();
+  if(data.member?.applications.some(a=>a.groupId===group.id&&a.status==='pending')) return <Badge>{t('Application pending')}</Badge>;
+  return <Form submit="Apply to join" variant="secondary" onSubmit={async f=>{
+    await api('/groups/apply',{groupId:group.id,message:string(f,'message')});
+    await reload();
+  }}><Field label="Message" name="message"/></Form>;
+}
+function MemberGroupDetail({data,user,reload}:WorkProps) {
+  const {id}=useParams(),t=useL();
+  const group=data.groups.find(g=>g.id===id&&(g.open||g.id===user.groupId));
+  return <><Link className="back" to="/workspace/group"><ArrowLeft size={16}/> {t(user.groupId?'My group':'Find a group')}</Link>
+    {group?<><PageTitle name={group.name} description={group.location} aside={<Badge>{group.category}</Badge>}/>
+      <Panel><p>{group.description}</p><p>{t('Skills sought')} · {group.requiredSkills.join(', ')||t('Contact the group')}</p></Panel>
+      {!user.groupId&&<Panel title="Membership"><MembershipApplication group={group} data={data} reload={reload}/></Panel>}
+    </>:<Empty>Group not found.</Empty>}</>;
 }
 function Earnings({data,user}:WorkProps){
   const {lang}=useContext(Locale),t=useL(),total=data.earnings.reduce((n,e)=>n+e.earned,0),paid=data.earnings.reduce((n,e)=>n+e.paid,0),approved=data.earnings.reduce((n,e)=>n+e.approved,0);

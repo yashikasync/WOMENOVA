@@ -7,7 +7,7 @@ import { createStore } from '../apps/api/store.ts';
 export default async function setup() {
   if (!existsSync(resolve('dist/index.html'))) throw new Error('Run npm run build before the browser suite.');
   const port = Number(process.env.WOMENOVA_E2E_PORT ?? 4326);
-  process.env.APP_ORIGIN = 'http://127.0.0.1:' + port;
+  process.env.APP_ORIGIN = 'http://localhost:' + port;
   process.env.PAYMENT_ADAPTER = 'mock';
   delete process.env.GEMINI_API_KEY;
   const store = await createStore({ seedDemo: true });

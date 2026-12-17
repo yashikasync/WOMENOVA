@@ -47,8 +47,8 @@ export function Assistant({orderId,refresh}:{orderId?:string;refresh?:()=>Promis
     <form className="form" onSubmit={e=>{e.preventDefault();void ask()}}><Area label="Ask the assistant" value={query} onChange={e=>setQuery(e.target.value)} maxLength={600} required minLength={2}/>
     <div className="action-row"><Button disabled={busy}><Sparkles size={17}/>{t('Submit')}</Button>{Speech?<Button type="button" variant="secondary" onClick={record}>{recording?<MicOff size={18}/>:<Mic size={18}/>} {t(recording?'Stop microphone':'Start microphone')}</Button>:<span className="muted">{t('This browser can use typed input.')}</span>}</div></form>
     <ErrorText message={error}/>{message&&<p role="status">{message}</p>}
-    {result&&<div className="assistant-result stack"><Badge>{result.source==='gemini'?'Gemini · grounded tools':'Gemini unavailable · rules-based analysis'}</Badge><p>{result.answer}</p>
-      {result.matches.map(m=><div key={m.product.id}><Link to={'/products/'+m.product.id} className="text-link">{m.product.name}</Link><p className="muted">{m.reason} · {t(m.availability)}</p>
+    {result&&<div className="assistant-result stack"><Badge>{t(result.source==='gemini'?'Gemini · grounded tools':'Local test mode · rules-based analysis')}</Badge><p>{result.answer}</p>
+      {result.matches.map(m=><div key={m.product.id}><Link to={'/workspace/marketplace/products/'+m.product.id} className="text-link">{m.product.name}</Link><p className="muted">{m.reason} · {t(m.availability)}</p>
         {!!m.estimate&&<p className="muted">{t('Indicative total including buyer fee')} · {money(m.estimate,lang)}</p>}</div>)}
       <div className="action-row"><ReadAloud text={result.answer} lang={lang}/>{result.proposal&&<Button disabled={busy} onClick={()=>void confirm()}>{proposalText(result.proposal)}</Button>}</div>
     </div>}

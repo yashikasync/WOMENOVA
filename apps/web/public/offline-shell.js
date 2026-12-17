@@ -9,7 +9,7 @@ self.addEventListener('install', event => {
     const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:css|js))"/g)].map(match => match[1]);
     if (!assets.length) throw new Error('Compiled Womenova assets unavailable');
     const cache = await caches.open(cacheName);
-    await cache.addAll(assets);
+    await cache.addAll([...assets, '/womenova-mark.svg']);
     await cache.put('/', response);
     await self.skipWaiting();
   })());
@@ -29,7 +29,7 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin || event.request.method !== 'GET') return;
   if (event.request.mode === 'navigate' && !url.pathname.startsWith('/api/')) {
     event.respondWith(fetch(event.request).catch(async () => (await caches.match('/', { cacheName })) ?? Response.error()));
-  } else if (url.pathname.startsWith('/assets/')) {
+  } else if (url.pathname.startsWith('/assets/') || url.pathname === '/womenova-mark.svg') {
     event.respondWith((async () => (await caches.match(event.request, { cacheName })) ?? fetch(event.request))());
   }
 });

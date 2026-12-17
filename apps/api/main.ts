@@ -20,6 +20,19 @@ import type { Group, Profile, State } from '../../packages/shared/model.ts';
 const sessionLength = 7*86400000;
 const fallbackPassword = encodePassword(token());
 const appOrigin = () => process.env.APP_ORIGIN ?? process.env.RENDER_EXTERNAL_URL; const secure = () => appOrigin()?.startsWith('https:')??false;
+const loopbackHosts=['localhost','127.0.0.1','[::1]'];
+function writeOrigins() {
+  const configured=appOrigin();
+  const primary=new URL(configured??'http://localhost:'+(process.env.PORT??4173));
+  const allowed=new Set([primary.origin]);
+  if(primary.protocol==='http:'&&loopbackHosts.includes(primary.hostname)) {
+    for(const host of loopbackHosts) {
+      allowed.add(new URL('http://'+host+(primary.port?':'+primary.port:'')).origin);
+      if(!configured) allowed.add('http://'+host+':5173');
+    }
+  }
+  return allowed;
+}
 const cookie = () => secure()?'__Host-womenova':'womenova';
 const cookieOpts = () => ({httpOnly:true,sameSite:'lax' as const,secure:secure(),path:'/'});
 const actorFrom = (s:State,request:express.Request, optional=false) => {
@@ -44,6 +57,7 @@ const link='/workspace/group';
 
 export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previewToken?:string}) {
   const app=express();
+  const allowedWriteOrigins=writeOrigins();
   app.set('trust proxy',secure()?1:false);
   app.disable('x-powered-by');
   app.use(helmet({contentSecurityPolicy:{directives:{scriptSrc:["'self'",'https://checkout.razorpay.com'],
@@ -68,19 +82,25 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
   api.use(express.json({limit:'32kb'}));
   api.use((q,r,next)=>{
     if(!['GET','HEAD','OPTIONS'].includes(q.method)) {
-      const configured=appOrigin(), origin=q.get('Origin');
-      const allowed=configured?[configured]:['http://localhost:5173','http://localhost:4173','http://127.0.0.1:4173','http://127.0.0.1:5173'];
-      if((origin&&!allowed.includes(origin))||q.get('Sec-Fetch-Site')==='cross-site'||!q.is('application/json')) {
-        r.status(403).json({error:'Request origin or format denied.'}); return;
+      const origin=q.get('Origin');
+      if((origin&&!allowedWriteOrigins.has(origin))||q.get('Sec-Fetch-Site')==='cross-site') {
+        r.status(403).json({error:'Open Womenova at its registered address and try again.'}); return;
+      }
+      if(!q.is('application/json')) {
+        r.status(415).json({error:'Send this request as JSON.'}); return;
       }
     }
     next();
   });
   api.get('/catalog',(async(q,r)=>{
     const filter=z.object({q:z.string().max(180).default(''),category:z.string().max(100).default(''),location:z.string().max(100).default(''),max:z.coerce.number().min(0).max(10000000).default(0)}).parse(q.query);
-    r.json(await store.read(s=>({groups:s.groups.map(publicGroup),categories:[...new Set(catalog(s).map(p=>p.category))].sort(),products:catalog(s).filter(p=>
-      (!filter.q||[p.name,p.description,p.group.name,p.category].join(' ').toLowerCase().includes(filter.q.toLowerCase()))&&
-      (!filter.category||p.category===filter.category)&&(!filter.location||p.group.location.toLowerCase().includes(filter.location.toLowerCase()))&&(!filter.max||p.price<=filter.max*100))})));
+    r.json(await store.read(s=>{
+      requireThat(access(s,q).role==='buyer','Buyer access required.',403);
+      const products=catalog(s);
+      return {groups:s.groups.map(publicGroup),categories:[...new Set(products.map(p=>p.category))].sort(),products:products.filter(p=>
+        (!filter.q||[p.name,p.description,p.group.name,p.category].join(' ').toLowerCase().includes(filter.q.toLowerCase()))&&
+        (!filter.category||p.category===filter.category)&&(!filter.location||p.group.location.toLowerCase().includes(filter.location.toLowerCase()))&&(!filter.max||p.price<=filter.max*100))};
+    }));
   }));
   api.post('/auth/register',limited(12),async(q,r)=>{
     const data=registerBody.parse(q.body);
@@ -326,12 +346,15 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
   });
   api.post('/assistant',limited(22),async(q,r)=>{
     const data=assistantBody.parse(q.body);
-    const audience=await store.read(s=>({s,actor:actorFrom(s,q,true)}));
+    const audience=await store.read(s=>({s,actor:access(s,q)}));
     r.json(await assistant(audience.s,audience.actor,data));
   });
   api.get('/discovery',async(q,r)=>{
     const data=z.object({q:text.default(''),quantity:z.coerce.number().int().min(0).max(10000).default(0)}).parse(q.query);
-    r.json(await store.read(s=>findListings(s,data.q,data.quantity)));
+    r.json(await store.read(s=>{
+      requireThat(access(s,q).role==='buyer','Buyer access required.',403);
+      return findListings(s,data.q,data.quantity);
+    }));
   });
   api.use((_q,r)=>r.status(404).json({error:'API route not found.'}));
   if(opts.static&&existsSync(resolve('dist/index.html'))) {

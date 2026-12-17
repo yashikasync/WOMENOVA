@@ -22,10 +22,20 @@ async function register(page:Page, role:'Buyer'|'SHG Leader'|'SHG Member', email
     await field(page,'Category').fill('Testing textiles');
     await field(page,'Declared members').fill('1');
     await field(page,'Group description').fill('Fictional browser audit group');
-    await page.getByRole('checkbox',{name:'I am authorized to set up this fictional group.'}).check();
+    await page.getByRole('checkbox',{name:'I am authorized to represent this group.'}).check();
   }
   if(role==='SHG Member') await field(page,'Skills').fill('Stitching');
   await click(page,'Create account');
+  await expect(page).toHaveURL(/\/workspace$/);
+  await page.goto('/signin');
+  await expect(page).toHaveURL(/\/workspace$/);
+  const menu=page.getByRole('button',{name:'Toggle navigation'});
+  if(await menu.isVisible()) await menu.click();
+  await click(page,'Sign out');
+  await expect(page).toHaveURL(/\/signin$/);
+  await field(page,'Email').fill(email);
+  await field(page,'Password').fill(password);
+  await click(page,'Sign in');
   await expect(page).toHaveURL(/\/workspace$/);
 }
 
@@ -208,7 +218,9 @@ test('new Buyer, Leader and Member complete the verified advance-to-payout journ
   await memberBatch.locator('summary').press('Enter');
   await memberBatch.getByLabel('Reworked units',{exact:true}).fill('2');
   await click(member,'Submit completed rework');
-  await leader.reload();
+  await expect(memberBatch.getByText(/2 resubmitted/)).toBeVisible();
+  await leader.bringToFront();
+  await leader.reload({waitUntil:'domcontentloaded'});
   await batch8.locator(':scope > summary').press('Enter');
   await batch8.getByLabel('Accepted units',{exact:true}).fill('2');
   for(const box of await batch8.getByRole('checkbox').all())await box.check();

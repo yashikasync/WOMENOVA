@@ -7,10 +7,16 @@ import '@fontsource/noto-sans-devanagari/700.css';
 import './styles.css';
 import type { Language, Profile } from '../../../packages/shared/model.ts';
 import { api } from './api.ts';
-import { GroupPage, Home, Information, Marketplace, ProductPage, PublicFooter, PublicHeader, SignIn } from './public.tsx';
+import { Home, PublicFooter, PublicHeader, SignIn } from './public.tsx';
 import { Button, ErrorText, Loading, Locale, Panel } from './ui.tsx';
 import { Workspace } from './workspace.tsx';
 import { forgetOfflineMember, OfflineDrafts, rememberOfflineMember } from './offline.tsx';
+
+function workspaceAfterSignIn(user:Profile,from:unknown) {
+  if(typeof from!=='string'||!/^\/workspace(?:[/?]|$)/.test(from)) return '/workspace';
+  if(user.role!=='buyer'&&from.startsWith('/workspace/marketplace')) return '/workspace';
+  return from;
+}
 
 function App() {
   const [user,setUser]=useState<Profile|null>(null),[ready,setReady]=useState(false),[error,setError]=useState('');
@@ -36,7 +42,7 @@ function App() {
     return ()=>{window.removeEventListener('online',reconnect);window.removeEventListener('offline',disconnected)};
   },[]);
   useEffect(()=>{document.documentElement.lang=lang;localStorage.setItem('womenova:language',lang)},[lang]);
-  useEffect(()=>{if(where.hash){requestAnimationFrame(()=>document.querySelector(where.hash==='#how-it-works'?'#how-it-works':'main')?.scrollIntoView());}else window.scrollTo(0,0)},[where.pathname,where.hash]);
+  useEffect(()=>{window.scrollTo(0,0)},[where.pathname]);
   const isPrivate=where.pathname.startsWith('/workspace');
   function setLang(value:Language){
     language(value);
@@ -53,12 +59,13 @@ function App() {
     <main id="main-content">
       {!isPrivate&&error&&<div className="container"><ErrorText message={error}/></div>}
       <Routes>
-        <Route path="/" element={<Home/>}/><Route path="/marketplace" element={<Marketplace/>}/>
-        <Route path="/products/:id" element={<ProductPage user={user}/>}/><Route path="/groups/:id" element={<GroupPage/>}/>
-        <Route path="/signin" element={user?<Navigate to="/workspace" replace/>:<SignIn setUser={signedIn}/>}/>
-        <Route path="/research" element={<Information/>}/><Route path="/help" element={<Information help/>}/>
+        <Route path="/" element={<Home user={user}/>}/>
+        <Route path="/marketplace/*" element={<Navigate to={'/workspace'+where.pathname+where.search} replace/>}/>
+        <Route path="/products/:id" element={<Navigate to={'/workspace/marketplace'+where.pathname} replace/>}/>
+        <Route path="/groups/:id" element={!ready?<Loading/>:<Navigate to={(user?.role==='member'?'/workspace/group/':'/workspace/marketplace/groups/')+where.pathname.split('/').at(-1)} replace/>}/>
+        <Route path="/signin" element={!ready?<Loading/>:user?<Navigate to={workspaceAfterSignIn(user,where.state?.from)} replace/>:<SignIn setUser={signedIn}/>}/>
         <Route path="/workspace/*" element={user?<Workspace user={user} setUser={setUser}/>:!ready?<Loading/>:authFailed?
-          <div className="container public-page"><Panel title="Connection interrupted"><ErrorText message={error}/><Button onClick={()=>location.reload()}>Try again</Button></Panel></div>:<Navigate to="/signin" replace/>}/>
+          <div className="container public-page"><Panel title="Connection interrupted"><ErrorText message={error}/><Button onClick={()=>location.reload()}>Try again</Button></Panel></div>:<Navigate to="/signin" state={{from:where.pathname+where.search}} replace/>}/>
         <Route path="*" element={<Navigate to="/" replace/>}/>
       </Routes>
     </main>

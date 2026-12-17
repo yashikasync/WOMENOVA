@@ -80,7 +80,6 @@ export type Feasibility = {
   alternativeQuantity: number; timestamp: string;
 };
 export const roles = ['buyer', 'leader', 'member'] as const;
-export const demoPassword = typeof process === 'undefined' ? '' : process.env.WOMENOVA_DEMO_PASSWORD ?? '';
 export const demos = [
   { role:'buyer', label:'Buyer', email:'buyer@womenova.demo' },
   { role:'leader', label:'SHG Leader', email:'leader@womenova.demo' },

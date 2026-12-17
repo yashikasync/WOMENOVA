@@ -7,11 +7,13 @@ import { buildApp } from '../apps/api/main.ts';
 import { createStore } from '../apps/api/store.ts';
 import { seed } from '../apps/api/seed.ts';
 import { plan, price } from '../apps/api/rules.ts';
-import { demoPassword, indiaDay, inDays } from '../packages/shared/model.ts';
+import { indiaDay, inDays } from '../packages/shared/model.ts';
 import type { Order } from '../packages/shared/model.ts';
 
 process.env.PAYMENT_ADAPTER='mock';
 delete process.env.GEMINI_API_KEY;
+const demoPassword=randomUUID();
+process.env.WOMENOVA_DEMO_PASSWORD=demoPassword;
 
 let base='';
 const store=await createStore({seedDemo:true});

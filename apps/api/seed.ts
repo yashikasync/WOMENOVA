@@ -1,6 +1,6 @@
-import { demoPassword, indiaDay, inDays } from '../../packages/shared/model.ts';
+import { indiaDay, inDays } from '../../packages/shared/model.ts';
 import type { Group, Material, Order, Product, Profile, State, User } from '../../packages/shared/model.ts';
-import { encodePassword } from './crypto.ts';
+import { encodePassword, token } from './crypto.ts';
 
 export const empty = (): State => ({
   users: [], groups: [], products: [], materials: [], applications: [], orders: [], audit: [],
@@ -10,7 +10,11 @@ export const empty = (): State => ({
 export function seed(include?: boolean): State {
   const s = empty();
   if (!include) return s;
-  const password = encodePassword(demoPassword);
+  const configuredPassword = process.env.WOMENOVA_DEMO_PASSWORD;
+  if (configuredPassword && (configuredPassword.length < 10 || configuredPassword.length > 128)) {
+    throw new Error('WOMENOVA_DEMO_PASSWORD must contain 10 to 128 characters.');
+  }
+  const password = encodePassword(configuredPassword || token());
   const add = (id: string, name: string, role: User['role'], fields: Partial<Profile> = {}) => {
     s.users.push({ id, name, role, password, email: id + '@womenova.demo', language: 'en', phone: '',
       location: 'Jaipur', skills: [], hours: 6, days: [1,2,3,4,5,6], experience: '',

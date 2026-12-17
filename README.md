@@ -16,7 +16,7 @@ Open [Womenova on localhost](http://localhost:4173). The local database is creat
 
 ## Demo accounts
 
-Get the shared local test password through the project owner's private handoff. All identities, groups and records in the seed are fictional.
+For a fresh checkout, copy `.env.example` to the Git-ignored `.env` and choose a private password of 10 to 128 characters for `WOMENOVA_DEMO_PASSWORD` before the first launch. The seeded accounts use that password. A database created without a configured value gets a random, undisclosed password for the seeded accounts. To try seeded logins later, start with a new database path and configure a password before seeding it. Existing databases keep their credentials. All identities, groups and records in the seed are fictional.
 
 | Role | Email |
 | --- | --- |

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { demoPassword, indiaDay, inDays } from '../packages/shared/model.ts';
+import { indiaDay, inDays } from '../packages/shared/model.ts';
+const demoPassword=process.env.WOMENOVA_DEMO_PASSWORD!;
 
 async function signIn(page:Page,email:string,password=demoPassword) {
   await page.goto('/signin');

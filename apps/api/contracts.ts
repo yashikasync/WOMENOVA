@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { roles } from '../../packages/shared/model.ts';
+import { expenseCategories, roles } from '../../packages/shared/model.ts';
 
 export const key = z.string().min(1).max(100);
 export const text = z.string().trim().max(1000);
@@ -23,9 +23,9 @@ export const registerBody = loginBody.extend({
 });
 export const groupBody = z.object({name:required,location:required,description:required,category:required,open:z.boolean(),
   requiredSkills:skills,capital:cost,equipment:skills,equipmentCapacity:z.record(z.string().trim().min(1).max(50),z.number().int().min(1).max(100)).optional(),
-  affiliation:text,declaredMembers:count});
+  affiliation:text,declaredMembers:count,inviteHours:z.number().int().min(4).max(168).optional(),quoteHours:z.number().int().min(4).max(168).optional()});
 export const productBody = z.object({ id:key.optional(), name:required,category:required,description:required,customization:text,specs:text,
-  minimum:count,price:cost.min(1),image:z.enum(['','/images/totes.webp','/images/linen.webp','/images/candles.webp']),
+  minimum:count,price:cost.min(1),image:z.union([z.enum(['','/images/totes.webp','/images/linen.webp','/images/candles.webp']),z.string().regex(/^\/api\/v1\/images\/[0-9a-f-]{36}$/)]),
   published:z.boolean(),materials:z.array(z.object({materialId:key,quantity:count})).min(1).max(20),
   stages:z.array(z.object({name:required,skill:required,perHour:count,rate:cost,equipment:text})).min(1).max(6),
   checklist:z.array(required).min(1).max(12),supportPerUnit:cost,otherPerUnit:cost });
@@ -37,7 +37,7 @@ export const actionBody = z.discriminatedUnion('action',[
   action('respond',{invitationId:key,response:z.enum(['accepted','declined','counter']),units:count.optional()}),
   action('quote',{base:cost.min(1),terms:required,margin:zero.max(90)}),
   action('accept',{quoteId:key,method:z.enum(['full','advance'])}),action('revise',{message:required}),
-  action('changeRequest',{message:required}),action('amendRequest',{date:day,address:required,custom:text,note:text}),
+  action('changeRequest',{message:required}),action('amendRequest',{quantity:count.optional(),budget:cost.optional(),date:day,address:required,custom:text,note:text}),
   action('close',{reason:required}),action('issue',{materialId:key,quantity:count,note:text}),
   action('returnMaterial',{materialId:key,quantity:count,note:text}),
   action('progress',{taskId:key,units:zero,note:text,blocker:text,version:zero,syncKey:z.uuid()}),
@@ -45,11 +45,14 @@ export const actionBody = z.discriminatedUnion('action',[
   action('requestHandoff',{taskId:key,units:count,reason:required}),
   action('inviteReplacement',{taskId:key,memberId:key,units:count,start:day,end:day}),
   action('approveReplacement',{invitationId:key}),
+  action('inviteRecovery',{stage:zero,memberId:key,units:count,start:day,end:day}),action('approveRecovery',{invitationId:key}),
   action('inspect',{batchId:key,source:z.enum(['initial','rework']),accepted:zero,rework:zero,rejected:zero,defect:text,checks:z.array(required).max(12)}),
   action('correctInspection',{batchId:key,inspectionId:key,accepted:zero,rework:zero,rejected:zero,defect:text,reason:required}),
-  action('collect',{batchId:key,units:count}), action('dispatch',{carrier:required,code:required}), action('delivery',{}),
+  action('collect',{batchId:key,units:count}), action('dispatch',{carrier:required,code:required}), action('recordDelivery',{note:required}),action('delivery',{}),
   action('proposeDelivery',{date:day,reason:required}), action('respondDelivery',{proposalId:key,approve:z.boolean()}),
   action('support',{memberId:key,description:required,units:count,rate:cost.min(1),source:key}),
+  action('expense',{category:z.enum(expenseCategories),amount:cost.min(1),note:required}),action('removeExpense',{expenseId:key,reason:required}),
+  action('message',{text:required}),
   action('verifyContribution',{contributionId:key}),action('payout',{}),action('vote',{payoutId:key,approve:z.boolean()}),
   action('correctContribution',{contributionId:key,units:count,rate:cost.min(1),reason:required}),
   action('dispute',{payoutId:key,reason:required}),action('resolveDispute',{payoutId:key,memberId:key,note:required}),action('settle',{payoutId:key}),

@@ -1,5 +1,5 @@
-import { resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -7,15 +7,16 @@ import helmet from 'helmet';
 import { z } from 'zod';
 import { createStore } from './store.ts';
 import type { Store } from './store.ts';
-import { assistant, assistantBody } from './assistant.ts';
+import { geminiReady, geminiStatus, missingKey } from './ai/gemini.ts';
+import { assistant, assistantBody, brief, briefBody } from './ai/orchestrator.ts';
 import { actionBody, cost, count, day, groupBody, key, loginBody, materialBody, orderBody, productBody, profileBody, registerBody, text, zero } from './contracts.ts';
 import { digest, encodePassword, safeEquals, token, verifiesPassword } from './crypto.ts';
-import { checkout, paymentConfig, processRefund, proofBody, reconcile, verify, webhook } from './payments.ts';
-import { catalog, equipmentBookings, event, heldQuote, id, inventory, log, now, orderFor, ownGroup, plan, price, Problem, profile, publicGroup, requireThat, reservedCapital, tell, weightedUnitCost } from './rules.ts';
-import { findListings, orderView, workspace } from './views.ts';
+import { checkout, failureBody, paymentConfig, processRefund, proofBody, reconcile, reportFailure, sweep, verify, webhook } from './payments.ts';
+import { catalog, closed, equipmentBookings, event, heldQuote, id, inventory, log, now, orderFor, ownGroup, price, Problem, profile, publicGroup, quoteOf, requireThat, reservedCapital, simulate, tell, weightedUnitCost } from './rules.ts';
+import { findListings, groupProfile, orderView, workspace } from './views.ts';
 import { mutateOrder } from './workflow.ts';
-import { indiaDay, inDays } from '../../packages/shared/model.ts';
-import type { Group, Profile, State } from '../../packages/shared/model.ts';
+import { indiaDay, inDays, paces } from '../../packages/shared/model.ts';
+import type { AiRun, Group, Pace, Profile, State } from '../../packages/shared/model.ts';
 
 const sessionLength = 7*86400000;
 const fallbackPassword = encodePassword(token());
@@ -62,7 +63,8 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
   app.disable('x-powered-by');
   app.use(helmet({contentSecurityPolicy:{directives:{scriptSrc:["'self'",'https://checkout.razorpay.com'],
     frameSrc:['https://*.razorpay.com'],connectSrc:["'self'",'https://*.razorpay.com'],imgSrc:["'self'",'data:','https://*.razorpay.com'],
-    upgradeInsecureRequests:secure()?[]:null}},crossOriginEmbedderPolicy:false}));
+    upgradeInsecureRequests:secure()?[]:null}},crossOriginEmbedderPolicy:false,
+    crossOriginOpenerPolicy:{policy:'same-origin-allow-popups'}})); // Razorpay opens the bank page in a popup and needs to hear back from it
   if(opts.previewToken) {
     const expected=digest('womenova:'+opts.previewToken);
     app.use((q,r,next)=>{
@@ -75,7 +77,7 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
   const api=express.Router();
   app.use('/api/v1',api);
   api.use((_req,res,next)=>{res.set('Cache-Control','no-store');next()});
-  api.get('/health',async(_q,r)=>{await store.read(()=>true);r.json({status:'ok',demo:opts.demo,adapter:paymentConfig()})});
+  api.get('/health',async(_q,r)=>{await store.read(()=>true);r.json({status:'ok',demo:opts.demo,adapter:paymentConfig(),gemini:geminiReady()?'configured':'not_configured'})});
   api.post('/webhooks/razorpay',limited(240),express.raw({type:'application/json',limit:'100kb'}),async(q,r)=>{
     await store.write(s=>webhook(s,q.body,q.get('x-razorpay-signature')??'',q.get('x-razorpay-event-id')??''));r.json({ok:true});
   });
@@ -86,7 +88,8 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
       if((origin&&!allowedWriteOrigins.has(origin))||q.get('Sec-Fetch-Site')==='cross-site') {
         r.status(403).json({error:'Open Womenova at its registered address and try again.'}); return;
       }
-      if(!q.is('application/json')) {
+      const image=q.path==='/catalog/images'&&q.is(['image/jpeg','image/png','image/webp']);
+      if(!image&&!q.is('application/json')) {
         r.status(415).json({error:'Send this request as JSON.'}); return;
       }
     }
@@ -170,6 +173,30 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
       return profile(user);
     }));
   });
+  api.post('/profile/availability',async(q,r)=>{
+    const data=profileBody.pick({hours:true,days:true}).parse(q.body);
+    r.json(await store.write(s=>{
+      const user=s.users.find(u=>u.id===access(s,q).id)!;
+      requireThat(user.role==='member','Member access required.',403);
+      Object.assign(user,data);log(s,user.id,'Availability updated',data.hours+' h · '+data.days.length+' days',user.groupId);
+      return profile(user);
+    }));
+  });
+  api.post('/profile/addresses',async(q,r)=>{
+    const data=z.discriminatedUnion('action',[z.object({action:z.literal('save'),id:key.optional(),label:text.min(1).max(40),text:text.min(5)}),z.object({action:z.literal('remove'),id:key})]).parse(q.body);
+    r.json(await store.write(s=>{
+      const user=s.users.find(u=>u.id===access(s,q).id)!, list=user.addresses??=[];
+      requireThat(user.role==='buyer','Buyer access required.',403);
+      if(data.action==='remove') user.addresses=list.filter(a=>a.id!==data.id);
+      else {
+        const old=list.find(a=>a.id===data.id);
+        requireThat(!data.id||old,'Address not found.',404);
+        requireThat(old||list.length<10,'You can save up to 10 addresses.');
+        if(old) Object.assign(old,{label:data.label,text:data.text}); else list.push({id:id(),label:data.label,text:data.text});
+      }
+      return profile(user);
+    }));
+  });
   api.post('/profile/language',async(q,r)=>{
     const { language }=z.object({language:z.enum(['en','hi'])}).parse(q.body);
     r.json(await store.write(s=>{
@@ -234,28 +261,65 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
     }));
   });
   api.post('/groups/members/:id',async(q,r)=>{
-    const data=z.object({skills:z.array(text.max(50)).max(20),qc:z.boolean()}).parse(q.body);
+    const data=z.object({skills:z.array(text.max(50)).max(20),qc:z.boolean(),pace:z.record(text.max(50),z.number().int().refine(v=>(paces as readonly number[]).includes(v))).optional()}).parse(q.body);
     r.json(await store.write(s=>{
       const actor=access(s,q),g=ownGroup(s,actor),member=s.users.find(u=>u.id===q.params.id&&u.groupId===g.id&&u.role==='member');
       requireThat(member,'Member not found.',404);
       requireThat(data.skills.every(x=>member.skills.includes(x)),'Verify only skills in the member profile.');
       g.verified[member.id]=data.skills;
+      if(data.pace) (g.pace??={})[member.id]=Object.fromEntries(Object.entries(data.pace).filter(([skill])=>data.skills.includes(skill))) as Record<string,Pace>;
       g.qcDelegates=g.qcDelegates.filter(id=>id!==member.id);
       if(data.qc) g.qcDelegates.push(member.id);
       log(s,actor.id,'Member skills and delegation verified',member.id,g.id);return {ok:true};
     }));
   });
-  api.post('/groups/leave',async(q,r)=>r.json(await store.write(s=>{
-    const actor=access(s,q);
-    requireThat(actor.role==='member'&&actor.groupId,'No active membership.',403);
-    const g=s.groups.find(g=>g.id===actor.groupId)!;
+  const endMembership=(s:State,memberId:string,by:string,detail:string)=>{
+    const actor=s.users.find(u=>u.id===memberId)!, g=s.groups.find(g=>g.id===actor.groupId)!;
     requireThat(!s.orders.some(o=>o.groupId===g.id&&!['declined','cancelled'].includes(o.status)&&(
       o.invitations.some(x=>x.memberId===actor.id&&x.state==='accepted'&&o.status!=='completed')||
       o.contributions.some(x=>x.memberId===actor.id)&&o.payouts.at(-1)?.state!=='paid')), 'Complete active commitments and payout reviews before leaving.');
-    delete s.users.find(u=>u.id===actor.id)!.groupId;delete g.verified[actor.id];
+    for(const o of s.orders.filter(o=>o.groupId===g.id&&!closed(o))) for(const i of o.invitations) if(i.memberId===actor.id&&['pending','counter'].includes(i.state)) i.state='withdrawn';
+    delete actor.groupId;delete g.verified[actor.id];delete g.pace?.[actor.id];
     g.qcDelegates=g.qcDelegates.filter(x=>x!==actor.id);
-    log(s,actor.id,'Membership ended','Member requested exit.',g.id);return {ok:true};
+    log(s,by,'Membership ended',detail,g.id);
+  };
+  api.post('/groups/leave',async(q,r)=>r.json(await store.write(s=>{
+    const actor=access(s,q);
+    requireThat(actor.role==='member'&&actor.groupId,'No active membership.',403);
+    const leader=s.groups.find(g=>g.id===actor.groupId)!.leaderId;
+    endMembership(s,actor.id,actor.id,'Member requested exit.');
+    tell(s,leader,'A member left the group',link);return {ok:true};
   })));
+  api.post('/groups/members/:id/remove',async(q,r)=>{
+    const {reason}=z.object({reason:text.min(1)}).parse(q.body);
+    r.json(await store.write(s=>{
+      const actor=access(s,q),g=ownGroup(s,actor),member=s.users.find(u=>u.id===q.params.id&&u.groupId===g.id&&u.role==='member');
+      requireThat(member,'Member not found.',404);
+      endMembership(s,member.id,actor.id,member.name+' · '+reason);
+      tell(s,member.id,'Your group membership has ended',link);return {ok:true};
+    }));
+  });
+  api.get('/groups/:id/profile',async(q,r)=>r.json(await store.read(s=>{
+    const actor=access(s,q), found=groupProfile(s,String(q.params.id));
+    requireThat(found&&(actor.role==='buyer'||!actor.groupId||actor.groupId===found.group.id),'Group not found.',404);
+    return found;
+  })));
+  api.post('/catalog/images',limited(20),express.raw({type:['image/jpeg','image/png','image/webp'],limit:'1mb'}),async(q,r)=>{
+    const bytes:unknown=q.body, group=await store.read(s=>ownGroup(s,access(s,q)).id);
+    requireThat(Buffer.isBuffer(bytes)&&bytes.length>100,'Choose a JPEG, PNG or WebP photo.',400);
+    const kind=bytes.subarray(0,3).equals(Buffer.from([0xff,0xd8,0xff]))?'image/jpeg':bytes.subarray(0,8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]))?'image/png'
+      :bytes.toString('latin1',0,4)==='RIFF'&&bytes.toString('latin1',8,12)==='WEBP'?'image/webp':undefined;
+    requireThat(kind,'Choose a JPEG, PNG or WebP photo.',400);
+    const image={id:id(),groupId:group,mime:kind,bytes:new Uint8Array(bytes)};
+    await store.saveImage(image);
+    r.status(201).json({image:'/api/v1/images/'+image.id});
+  });
+  api.get('/images/:id',async(q,r)=>{
+    await store.read(s=>access(s,q));
+    const image=await store.image(String(q.params.id));
+    requireThat(image,'Photo not found.',404);
+    r.set({'Content-Type':image.mime,'Cache-Control':'private, max-age=86400','Content-Security-Policy':"default-src 'none'"}).send(Buffer.from(image.bytes));
+  });
   api.post('/catalog/products',async(q,r)=>{
     const data=productBody.parse(q.body);
     r.json(await store.write(s=>{
@@ -263,6 +327,7 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
       requireThat(new Set(data.materials.map(m=>m.materialId)).size===data.materials.length&&data.materials.every(m=>s.materials.some(x=>x.id===m.materialId&&x.groupId===g.id)),'Choose unique materials owned by this group.');
       const item=data.id?s.products.find(p=>p.id===data.id&&p.groupId===g.id):undefined;
       requireThat(!data.id||item,'Product not found.',404);
+      requireThat(new Set(data.stages.map(x=>x.name.toLowerCase())).size===data.stages.length,'Give every production stage a different name.',400);
       const value={...data,id:item?.id??id(),groupId:g.id};
       if(item) Object.assign(item,value);else s.products.push(value);
       log(s,actor.id,'Catalog product saved',value.name,g.id);return value;
@@ -284,7 +349,7 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
     r.json(await store.write(s=>{
       const actor=access(s,q),g=ownGroup(s,actor),item=s.materials.find(m=>m.id===data.materialId&&m.groupId===g.id);
       requireThat(item,'Material not found.',404);
-            if(data.kind==='planned') requireThat(data.expected&&data.expected>=indiaDay(),'Record a confirmed future delivery date.',400);
+      if(data.kind==='planned') requireThat(data.expected&&data.expected>=indiaDay(),'Record a confirmed future delivery date.',400);
       const unitCost=data.unitCost??item.price;
       if(data.kind==='receipt') {
         if(data.procurementId) {
@@ -307,47 +372,68 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
       requireThat(actor.role==='buyer','Buyer access required.',403);
       requireThat(product&&data.quantity>=product.minimum&&data.date>indiaDay(),'Check the listing minimum and choose a future delivery date.',400);
       const value={...data,id:id(),buyerId:actor.id,groupId:product.groupId,product:structuredClone(product),created:now(),
-        status:'requested' as const,invitations:[],quotes:[],payments:[],refunds:[],tasks:[],batches:[],contributions:[],payouts:[],timeline:[],materialIssued:{},revenue:0};
+        status:'requested' as const,invitations:[],quotes:[],payments:[],refunds:[],tasks:[],batches:[],contributions:[],payouts:[],expenses:[],timeline:[],materialIssued:{},revenue:0};
       s.orders.push(value);event(s,value,actor.id,'Request received','',s.groups.find(g=>g.id===product.groupId)!.leaderId);
       return {id:value.id};
     });r.status(201).json(result);
   });
   api.get('/orders/:id',async(q,r)=>r.json(await store.read(s=>orderView(s,access(s,q),String(q.params.id)))));
   api.post('/orders/:id/action',async(q,r)=>{
-    const data=actionBody.parse(q.body);
+    const data=actionBody.parse(q.body), orderId=String(q.params.id);
+    // An open Razorpay checkout may already be paid, so ask the gateway before closing the order.
+    if(data.action==='close'&&await store.read(s=>orderFor(s,access(s,q),orderId).payments.some(p=>p.externalOrder&&!p.paid))) await reconcile(store,at(q));
     r.json(await store.write(s=>mutateOrder(s,access(s,q),String(q.params.id),data)));
   });
   api.post('/orders/:id/estimate',async(q,r)=>{
-    const data=z.object({base:cost,margin:zero.max(90),quantity:count.optional(),absent:key.optional(),delay:zero.max(30).optional()}).parse(q.body);
+    const data=z.object({base:cost,margin:zero.max(90)}).parse(q.body);
     r.json(await store.read(s=>{
       const actor=access(s,q);ownGroup(s,actor);
       const o=orderFor(s,actor,String(q.params.id));
-      return {plan:plan(s,o,'preliminary',data),cost:price(s,{...o,quantity:data.quantity??o.quantity},data.base,data.margin)};
+      return {cost:price(s,o,data.base,data.margin)};
     }));
   });
-  api.post('/orders/:id/checkout',limited(30),async(q,r)=>r.json(await store.write(s=>{
-    const actor=access(s,q);requireThat(actor.role==='buyer','Buyer access required.',403);
-    return checkout(orderFor(s,actor,String(q.params.id)));
-  })));
+  api.post('/orders/:id/simulate',async(q,r)=>{
+    const data=z.object({quantity:count.optional(),absent:key.optional(),delay:zero.max(30).optional()}).parse(q.body);
+    r.json(await store.read(s=>{
+      const actor=access(s,q);ownGroup(s,actor);
+      const o=orderFor(s,actor,String(q.params.id)), unit=(quoteOf(o)?.cost.base??o.product.price*o.quantity)/o.quantity;
+      const amount=(quantity:number)=>price(s,{...o,quantity},Math.round(unit*quantity));
+      return {...simulate(s,o,data),cost:{current:amount(o.quantity),proposed:amount(data.quantity??o.quantity)}};
+    }));
+  });
+  const at=(q:express.Request)=>(s:State)=>{const actor=access(s,q);requireThat(actor.role!=='member','Scope denied.',403);return {actor,order:orderFor(s,actor,String(q.params.id))}};
+  const asBuyer=(q:express.Request)=>(s:State)=>{requireThat(access(s,q).role==='buyer','Buyer access required.',403);return at(q)(s)};
+  const asLeader=(q:express.Request)=>(s:State)=>{ownGroup(s,access(s,q));return at(q)(s)};
+  api.post('/orders/:id/checkout',limited(30),async(q,r)=>r.json(await checkout(store,asBuyer(q))));
+  api.post('/orders/:id/payment-failed',limited(30),async(q,r)=>r.json(await reportFailure(store,asBuyer(q),failureBody.parse(q.body))));
   api.post('/orders/:id/verify',limited(30),async(q,r)=>{
-    const data=proofBody.parse(q.body);
-    await store.write(s=>{const actor=access(s,q);requireThat(actor.role==='buyer','Buyer access required.',403);return verify(s,orderFor(s,actor,String(q.params.id)),data)});
-    r.json({ok:true});
+    r.json(await verify(store,asBuyer(q),proofBody.parse(q.body)));
   });
   api.post('/orders/:id/reconcile',limited(25),async(q,r)=>{
-    await store.write(s=>{const actor=access(s,q);requireThat(actor.role!=='member','Scope denied.',403);return reconcile(s,orderFor(s,actor,String(q.params.id)))});r.json({ok:true});
+    r.json(await reconcile(store,at(q)));
   });
   api.post('/orders/:id/refunds/process',limited(20),async(q,r)=>{
     const data=z.object({refundId:key}).parse(q.body);
-    await store.write(s=>{const actor=access(s,q);ownGroup(s,actor);return processRefund(s,orderFor(s,actor,String(q.params.id)),data.refundId,actor.id)});r.json({ok:true});
+    r.json(await processRefund(store,asLeader(q),data.refundId));
   });
   api.post('/notifications/read',async(q,r)=>{
     await store.write(s=>{const actor=access(s,q);s.notifications.filter(n=>n.to===actor.id).forEach(n=>{n.read=true})});r.json({ok:true});
   });
+  // Makes one real, very small Gemini request, so it is limited and only for signed-in people.
+  api.get('/ai/status',limited(6),async(q,r)=>{await store.read(s=>access(s,q));r.json(await geminiStatus())});
   api.post('/assistant',limited(22),async(q,r)=>{
     const data=assistantBody.parse(q.body);
     const audience=await store.read(s=>({s,actor:access(s,q)}));
-    r.json(await assistant(audience.s,audience.actor,data));
+    const {run,...answer}=await assistant(audience.s,audience.actor,data);
+    await keepRun(run);r.json(answer);
+  });
+  // Which tools ran and whether Gemini answered. Questions and answers are not stored.
+  const keepRun=(run:AiRun)=>store.write(s=>{s.aiRuns.push(run)});
+  api.post('/brief',limited(30),async(q,r)=>{
+    const data=briefBody.parse(q.body), audience=await store.read(s=>({s,actor:access(s,q)}));
+    const {run,...answer}=await brief(audience.s,audience.actor,data);
+    if(run.reason!=='not_configured') await keepRun(run);
+    r.json(answer);
   });
   api.get('/discovery',async(q,r)=>{
     const data=z.object({q:text.default(''),quantity:z.coerce.number().int().min(0).max(10000).default(0)}).parse(q.query);
@@ -362,13 +448,33 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
     app.get('/{*fallback}',(_q,r)=>{r.set('Cache-Control','no-cache').sendFile(resolve('dist/index.html'))});
   }
   app.use((e:unknown,_q:express.Request,r:express.Response,_next:express.NextFunction)=>{
-    if(e instanceof z.ZodError){r.status(400).json({error:e.issues.slice(0,4).map(issue=>issue.path.join('.')+' '+issue.message).join('. ')});return}
+    if(e instanceof z.ZodError){
+      const fields=[...new Set(e.issues.map(issue=>String(issue.path[0]??'')))].filter(Boolean);
+      r.status(400).json({error:'Some details are missing or not valid. Check the form and try again.',fields});return;
+    }
     if(e instanceof Problem){r.status(e.status).json({error:e.message});return}
+    const code=e&&typeof e==='object'&&'code' in e?String(e.code):'';
+    if(['23505','23514','23503'].includes(code)){console.error('Database rule stopped a change',code);r.status(409).json({error:'This change conflicts with saved records. Refresh the page and try again.'});return}
+    if(e&&typeof e==='object'&&'type' in e&&e.type==='entity.too.large'){r.status(413).json({error:'This file or request is too large. Photos can be up to 1 MB.'});return}
     if(e instanceof SyntaxError){r.status(400).json({error:'Malformed JSON.'});return}
     console.error('Request failed',e instanceof Error?e.name:'Unknown');
     r.status(500).json({error:'The server could not complete the request.'});
   });
   return app;
+}
+
+/** The local database supports one server at a time. A second one would damage its files. */
+async function claim(path:string) {
+  await mkdir(dirname(path),{recursive:true});
+  const file=path+'.lock';
+  if(existsSync(file)) {
+    const owner=Number(readFileSync(file,'utf8'));
+    let running=false;
+    try {running=owner>0&&process.kill(owner,0)} catch(error) {running=(error as {code?:string}).code==='EPERM'}
+    if(running&&owner!==process.pid) throw new Error('Womenova is already running (process '+owner+'). Stop it before starting again.');
+  }
+  writeFileSync(file,String(process.pid));
+  process.on('exit',()=>rmSync(file,{force:true}));
 }
 
 if(process.argv[1]?.endsWith('main.ts')) {
@@ -383,11 +489,17 @@ if(process.argv[1]?.endsWith('main.ts')) {
   }
   requireThat(!previewToken||previewToken.length>=24,'Use a preview passphrase of at least 24 characters.',500);
   const path=process.env.DATABASE_URL?undefined:resolve(process.env.LOCAL_DB_PATH??'.data/postgres');
-  if(path) await mkdir(resolve('.data'),{recursive:true});
-  const store=await createStore({url:process.env.DATABASE_URL,path,seedDemo:process.env.DEMO_SEED!=='false'});
+  if(path) await claim(path);
+  const store=await createStore({url:process.env.DATABASE_URL,path,seedDemo:process.env.DEMO_SEED==='false'?false:'full'});
   const port=Number(process.env.PORT??4173);
   const host=process.env.APP_HOST??(secure()?'0.0.0.0':'127.0.0.1');
-  const listener=buildApp(store,{demo,static:true,previewToken}).listen(port,host,()=>console.log('WOMENOVA listening on port '+port));
-  const stop=()=>listener.close(()=>{void store.close().then(()=>process.exit(0))});
+  if(adapter==='razorpay_test') setInterval(()=>void sweep(store).catch(()=>console.error('Payment check failed')),60000).unref();
+  const listener=buildApp(store,{demo,static:true,previewToken}).listen(port,host,()=>console.log('Womenova is running at '+(appOrigin()??'http://localhost:'+port)+' ('+(adapter==='mock'?'simulated payments':'Razorpay Test Mode')+', '+(geminiReady()?'Gemini key found':'Gemini not configured')+'). Press Ctrl+C to stop.'));
+  if(!geminiReady()) console.error('Gemini is off, so answers are calculated from records. '+missingKey);
+  let stopping=false;
+  const stop=()=>{
+    if(stopping)return;stopping=true;
+    listener.close(()=>{void store.close().then(()=>process.exit(0))});listener.closeIdleConnections();
+  };
   process.on('SIGINT',stop);process.on('SIGTERM',stop);
 }

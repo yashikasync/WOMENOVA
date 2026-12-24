@@ -1,13 +1,15 @@
 import { indiaDay, inDays } from '../../packages/shared/model.ts';
 import type { Group, Material, Order, Product, Profile, State, User } from '../../packages/shared/model.ts';
 import { encodePassword, token } from './crypto.ts';
+import { addDemoHistory } from './demo.ts';
 
 export const empty = (): State => ({
   users: [], groups: [], products: [], materials: [], applications: [], orders: [], audit: [],
-  notifications: [], movements: [], sessions: [], recovery: [], sync: [], gatewayEvents: [],
+  notifications: [], movements: [], sessions: [], recovery: [], sync: [], gatewayEvents: [], aiRuns: [],
 });
 
-export function seed(include?: boolean): State {
+/** `true` gives the small fixed data set that tests use. `'full'` adds fictional past and current orders. */
+export function seed(include?: boolean | 'full'): State {
   const s = empty();
   if (!include) return s;
   const configuredPassword = process.env.WOMENOVA_DEMO_PASSWORD;
@@ -62,8 +64,9 @@ export function seed(include?: boolean): State {
   const created = new Date().toISOString();
   const order: Order = {id:'demo-jute-500',groupId:product.groupId,buyerId:'buyer',productId:product.id,product,quantity:500,date:inDays(indiaDay(),21),
     address:'Fictional Event Studio, Jaipur, Rajasthan',custom:'Natural jute with purple branded labels',budget:5100000, note:'Demo order for 500 pieces.',created,
-    status:'requested',invitations:[],quotes:[],payments:[],refunds:[],tasks:[],batches:[],contributions:[],payouts:[],timeline:[{event:'Request received',time:created}],materialIssued:{},revenue:0};
+    status:'requested',invitations:[],quotes:[],payments:[],refunds:[],tasks:[],batches:[],contributions:[],payouts:[],expenses:[],timeline:[{event:'Request received',time:created}],materialIssued:{},revenue:0};
   s.orders.push(order);
   s.notifications.push({id:'demo-seeded-request',to:'leader',label:'Bulk request for 500 jute totes',link:'/workspace/orders/demo-jute-500',read:false,time:created});
+  if (include === 'full') addDemoHistory(s);
   return s;
 }

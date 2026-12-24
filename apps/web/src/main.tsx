@@ -8,7 +8,8 @@ import './styles.css';
 import type { Language, Profile } from '../../../packages/shared/model.ts';
 import { api } from './api.ts';
 import { Home, PublicFooter, PublicHeader, SignIn } from './public.tsx';
-import { Button, ErrorText, Loading, Locale, Panel } from './ui.tsx';
+import { translate } from './i18n.ts';
+import { Button, ErrorText, FeedbackHost, Loading, Locale, Panel } from './ui.tsx';
 import { Workspace } from './workspace.tsx';
 import { forgetOfflineMember, OfflineDrafts, rememberOfflineMember } from './offline.tsx';
 
@@ -52,9 +53,9 @@ function App() {
     }
   }
   function signedIn(p:Profile){setUser(p);language(p.language);if(p.role==='member'&&p.groupId)rememberOfflineMember(p.id);else forgetOfflineMember()}
-  return <Locale.Provider value={{lang,setLang}}>
+  return <Locale.Provider value={{lang,setLang}}><FeedbackHost>
     {!online&&!user?<OfflineDrafts/>:<>
-    <a href="#main-content" className="skip">Skip to content</a>
+    <a href="#main-content" className="skip">{translate('Skip to content',lang)}</a>
     {!isPrivate&&<PublicHeader user={user}/>}
     <main id="main-content">
       {!isPrivate&&error&&<div className="container"><ErrorText message={error}/></div>}
@@ -65,13 +66,13 @@ function App() {
         <Route path="/groups/:id" element={!ready?<Loading/>:<Navigate to={(user?.role==='member'?'/workspace/group/':'/workspace/marketplace/groups/')+where.pathname.split('/').at(-1)} replace/>}/>
         <Route path="/signin" element={!ready?<Loading/>:user?<Navigate to={workspaceAfterSignIn(user,where.state?.from)} replace/>:<SignIn setUser={signedIn}/>}/>
         <Route path="/workspace/*" element={user?<Workspace user={user} setUser={setUser}/>:!ready?<Loading/>:authFailed?
-          <div className="container public-page"><Panel title="Connection interrupted"><ErrorText message={error}/><Button onClick={()=>location.reload()}>Try again</Button></Panel></div>:<Navigate to="/signin" state={{from:where.pathname+where.search}} replace/>}/>
+          <div className="container public-page"><Panel title="Connection interrupted"><ErrorText message={error}/><Button onClick={()=>location.reload()}>{translate('Try again',lang)}</Button></Panel></div>:<Navigate to="/signin" state={{from:where.pathname+where.search}} replace/>}/>
         <Route path="*" element={<Navigate to="/" replace/>}/>
       </Routes>
     </main>
     {!isPrivate&&<PublicFooter/>}
     </>}
-  </Locale.Provider>;
+  </FeedbackHost></Locale.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<BrowserRouter><App/></BrowserRouter>);
 if(import.meta.env.PROD&&'serviceWorker' in navigator){

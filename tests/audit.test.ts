@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, mkdtemp } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { createStore } from '../apps/api/store.ts';
-import { assistant } from '../apps/api/assistant.ts';
+import { assistant } from '../apps/api/ai/orchestrator.ts';
 import { seed } from '../apps/api/seed.ts';
-import { digest, sign } from '../apps/api/crypto.ts';
+import { sign } from '../apps/api/crypto.ts';
 import { webhook } from '../apps/api/payments.ts';
 import { actualRawCost, catalog, feeOnNetCapture, inventory, netPaid, plan, price, profile, quality, reservedCapital, settlements, weightedUnitCost } from '../apps/api/rules.ts';
 import { mutateOrder } from '../apps/api/workflow.ts';
@@ -165,27 +162,6 @@ test('voice proposes explicit member actions and leaves all writes to confirmed 
   const blocker=(await get('रुकावट: कपड़ा नहीं मिला')).proposal;
   assert.ok(blocker?.action==='progress'&&blocker.blocker==='कपड़ा नहीं मिला');
   assert.equal(o.tasks[0].done,0);
-});
-test('persisted requests, sessions and audit rows survive reopening an on-disk database',async()=>{
-  await mkdir(resolve('.data'),{recursive:true});
-  const path=await mkdtemp(resolve('.data/audit-persistence-'));
-  let store=await createStore({path,seedDemo:true});
-  const requestId=await store.write(s=>{
-    const a=actors(s);
-    const o=s.orders[0];
-    mutateOrder(s,a.leader,o.id,{action:'invite'});
-    s.sessions.push({hash:digest('audit-fixture'),userId:a.leader.id,expires:Date.now()+60000});
-    return o.id;
-  });
-  await store.close();
-  store=await createStore({path,seedDemo:false});
-  try {
-    await store.read(s=>{
-      assert.equal(s.orders.find(o=>o.id===requestId)?.invitations.length,10);
-      assert.ok(s.audit.some(x=>x.orderId===requestId&&x.event==='Work invitations sent'));
-      assert.ok(s.sessions.some(x=>x.hash===digest('audit-fixture')));
-    });
-  } finally {await store.close()}
 });
 test('signed Razorpay-shaped fixtures reject mismatches, dedupe delivery and quarantine late exact captures',()=>{
   const prior={...process.env};

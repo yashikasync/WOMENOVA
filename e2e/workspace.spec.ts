@@ -1,112 +1,118 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
 import { indiaDay, inDays } from '../packages/shared/model.ts';
-const demoPassword=process.env.WOMENOVA_DEMO_PASSWORD!;
+import { field, noOverflow, press, section, signIn, watch } from './helpers.ts';
 
-async function signIn(page:Page,email:string,password=demoPassword) {
-  await page.goto('/signin');
-  await page.getByLabel('Email',{exact:true}).fill(email);
-  await page.getByLabel('Password',{exact:true}).fill(password);
-  await page.getByRole('button',{name:'Sign in',exact:true}).click();
-  await expect(page).toHaveURL(/\/workspace$/);
-}
-async function noOverflow(page:Page) {
-  const screen=new URL(page.url()).pathname+' at '+page.viewportSize()?.width+'px';
-  await expect.poll(()=>page.evaluate(()=>Math.max(document.documentElement.scrollWidth,document.body.scrollWidth)-window.innerWidth),
-    {message:'Horizontal overflow on '+screen}).toBeLessThanOrEqual(1);
-}
-test('marketplace and three workspaces fit all required widths',async({browser,page})=>{
-  const buyerContext=await browser.newContext();
-  const shop=await buyerContext.newPage();
-  await signIn(shop,'buyer@womenova.demo');
-  for(const width of [320,360,390,768,1024,1440]){
-    await page.setViewportSize({width,height:880});
+const widths = [320, 360, 390, 768, 1024, 1440];
+test('public pages, the marketplace and every workspace screen fit phones, tablets and desktops', async ({ browser, page }) => {
+  test.setTimeout(150000);
+  const errors = watch(page);
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 880 });
     await page.goto('/');
-    await expect(page.getByRole('heading',{name:'Bulk orders, made together'})).toBeVisible();
-    await expect(page.locator('.hero-photo img')).toHaveJSProperty('complete',true);
+    await expect(page.getByRole('heading', { name: 'Bulk orders, made together' })).toBeVisible();
     await noOverflow(page);
     await page.goto('/signin');
-    await expect(page.getByRole('heading',{name:'Sign in',exact:true})).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
     await noOverflow(page);
-    await shop.setViewportSize({width,height:880});
-    await shop.goto('/workspace/marketplace');
-    await expect(shop.getByRole('heading',{name:'Handcrafted jute totes'})).toBeVisible();
-    await noOverflow(shop);
   }
-  await buyerContext.close();
-  for(const [role,headline] of [['buyer','Hello, Ananya'],['leader','Hello, Kavita'],['member','Home']] as const){
-    const context=await browser.newContext({viewport:{width:360,height:800}});
-    const desk=await context.newPage();
-    await signIn(desk,role+'@womenova.demo');
-    await expect(desk.getByRole('heading',{name:headline,exact:true})).toBeVisible();
-    for(const width of [320,360,390,768,1024,1440]){
-      await desk.setViewportSize({width,height:860});
-      await noOverflow(desk);
+  const screens = {
+    buyer: ['', 'marketplace', 'marketplace/products/prod-gulmohar', 'marketplace/groups/gulmohar', 'orders', 'payments', 'orders/demo-jute-500', 'profile', 'assistant', 'notifications'],
+    leader: ['', 'orders', 'orders/demo-jute-500', 'members', 'products', 'inventory', 'twin', 'quality', 'finance', 'ledger', 'settings'],
+    member: ['', 'orders', 'earnings', 'profile', 'group'],
+    applicant: ['', 'group', 'group/gulmohar', 'profile'],
+  };
+  for (const [role, paths] of Object.entries(screens)) {
+    const context = await browser.newContext({ viewport: { width: 360, height: 800 } }), desk = await context.newPage(), problems = watch(desk);
+    await signIn(desk, role + '@womenova.demo');
+    for (const path of paths) {
+      await desk.goto('/workspace' + (path && '/' + path));
+      await expect(desk.locator('h1')).toBeVisible();
+      for (const width of [320, 390, 1024]) { await desk.setViewportSize({ width, height: 860 }); await noOverflow(desk); }
     }
-    if(role==='member'){
-      await desk.setViewportSize({width:390,height:810});
-      await expect(desk.getByRole('navigation',{name:'Member quick navigation'})).toBeVisible();
-      await desk.getByRole('button',{name:'Switch to Hindi'}).click();
-      await expect(desk.getByRole('heading',{name:'होम',exact:true})).toBeVisible();
-      await desk.reload();
-      await expect(desk.getByRole('heading',{name:'होम',exact:true})).toBeVisible();
-      await desk.getByRole('button',{name:'Switch to English'}).click();
-    }
+    expect(problems, role + ' screens').toEqual([]);
     await context.close();
   }
+  expect(errors).toEqual([]);
 });
-test('mobile buyer request and desktop leader show same order; member joins across sessions',async({browser},info)=>{
-  const mobile=await browser.newContext({viewport:{width:390,height:820}});
-  const desktop=await browser.newContext({viewport:{width:1440,height:950}});
-  const applicantContext=await browser.newContext({viewport:{width:360,height:820}});
-  const buyer=await mobile.newPage(),leader=await desktop.newPage(),applicant=await applicantContext.newPage();
-  await signIn(buyer,'buyer@womenova.demo');
+test('Hindi is kept after a reload and covers the member screens', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 810 } }), member = await context.newPage();
+  await signIn(member, 'gul-member-10@womenova.demo');
+  await expect(member.getByRole('heading', { name: 'Hello, Sunita', exact: true })).toBeVisible();
+  await expect(member.getByRole('navigation', { name: 'Member quick navigation' })).toBeVisible();
+  await press(member, 'Switch to Hindi');
+  await expect(member.getByRole('heading', { name: 'नमस्ते, Sunita', exact: true })).toBeVisible();
+  await member.reload();
+  await expect(member.getByRole('heading', { name: 'नमस्ते, Sunita', exact: true })).toBeVisible();
+  await expect(member.locator('html')).toHaveAttribute('lang', 'hi');
+  // Names, places and descriptions stay as people wrote them. Everything else must be Hindi. Leaders may also type their own category.
+  const groups: { id: string; name: string; location: string; description: string; category: string }[] = await member.evaluate(async () => (await (await fetch('/api/v1/workspace')).json()).groups);
+  const written = ['Sunita Devi', 'gul-member-10@womenova.demo', 'English', ...groups.flatMap(g => [g.name, g.location, g.description, ...(['gulmohar', 'sutra', 'roshni'].includes(g.id) ? [] : [g.category])])];
+  for (const path of ['', '/orders', '/earnings', '/profile', '/group', '/assistant']) {
+    await member.goto('/workspace' + path);
+    await expect(member.locator('h1')).toBeVisible();
+    const english = await member.evaluate(() => {
+      const found = new Set<string>(), walker = document.createTreeWalker(document.querySelector('.desk-content')!, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent!.trim();
+        if (/[A-Za-z]{3}/.test(text) && !/[\u0900-\u097F]/.test(text) && node.parentElement!.getClientRects().length) found.add(text);
+      }
+      return [...found];
+    });
+    expect(english.filter(text => !written.includes(text)), 'English left on /workspace' + path).toEqual([]);
+  }
+  await press(member, 'Switch to English');
+  await context.close();
+});
+test('a phone request reaches the leader on a desktop, and an applicant joins after a declined request', async ({ browser }, info) => {
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 820 } }), desktop = await browser.newContext({ viewport: { width: 1440, height: 950 } }), third = await browser.newContext({ viewport: { width: 360, height: 820 } });
+  const buyer = await mobile.newPage(), leader = await desktop.newPage(), applicant = await third.newPage();
+  const address = 'Fictional cross-device address ' + info.project.name, name = 'Browser Applicant ' + info.project.name;
+  await signIn(buyer, 'buyer@womenova.demo');
   await buyer.goto('/products/prod-gulmohar');
-  await buyer.getByLabel('Delivery date').fill(inDays(indiaDay(),25));
-  await buyer.getByLabel('Delivery address').fill('Fictional cross-device address '+info.project.name);
-  await buyer.getByRole('button',{name:'Send request'}).click();
+  await field(buyer, 'Delivery date').fill(inDays(indiaDay(), 25));
+  await field(buyer, 'Delivery address').fill(address);
+  await press(buyer, 'Send request');
   await expect(buyer).toHaveURL(/\/workspace\/orders\/[a-z0-9-]+$/);
-  await expect(buyer.getByText('Fictional cross-device address '+info.project.name)).toBeVisible();
+  await expect(section(buyer, 'Your request').getByText(address)).toBeVisible();
   await noOverflow(buyer);
-  await signIn(leader,'leader@womenova.demo');
+  await signIn(leader, 'leader@womenova.demo');
+  await expect(section(leader, 'Needs your attention').getByText(/new request for 50 units/).first()).toBeVisible();
   await leader.goto(buyer.url());
-  await expect(leader.getByText('Fictional cross-device address '+info.project.name)).toBeVisible();
-  await expect(leader.getByRole('heading',{name:'Promise Engine'})).toBeVisible();
-  const password='FictionalTest!26',email='browser-'+info.project.name+'@example.test';
+  await expect(leader.getByRole('heading', { name: 'Promise Engine' })).toBeVisible();
+  await press(leader, 'Request');
+  await expect(section(leader, 'Buyer request').getByText(address)).toBeVisible();
+
   await applicant.goto('/signin');
-  await applicant.getByRole('button',{name:'Create account'}).click();
-  await applicant.getByLabel('Account role').getByRole('button',{name:'SHG Member',exact:true}).click();
-  await applicant.getByLabel('Name',{exact:true}).fill('Browser Applicant '+info.project.name);
-  await applicant.getByLabel('Email',{exact:true}).fill(email);
-  await applicant.getByLabel('Password',{exact:true}).fill(password);
-  await applicant.getByRole('button',{name:'Create account',exact:true}).click();
-  await expect(applicant.getByRole('heading',{name:'Discover groups',level:1})).toBeVisible();
+  await press(applicant, 'Create account');
+  await press(applicant.getByRole('group', { name: 'Account role' }), 'SHG Member');
+  await field(applicant, 'Name').fill(name);
+  await field(applicant, 'Email').fill('browser-' + info.project.name + '@example.test');
+  await field(applicant, 'Password').fill('FictionalTest!26');
+  await press(applicant, 'Create account');
+  await expect(applicant.getByRole('heading', { name: 'Hello, Browser', level: 1 })).toBeVisible();
   await applicant.goto('/workspace/earnings');
-  await expect(applicant.getByRole('heading',{name:'Join a group to continue'})).toBeVisible();
-  await applicant.getByRole('link',{name:'Find a group',exact:true}).filter({hasNot:applicant.locator('svg')}).click();
-  const group=applicant.locator('section.panel').filter({has:applicant.getByRole('link',{name:'Gulmohar Collective',exact:true})});
-  await group.getByRole('link',{name:'Gulmohar Collective',exact:true}).click();
-  await expect(applicant.getByRole('heading',{name:'Gulmohar Collective',level:1})).toBeVisible();
-  await applicant.getByRole('button',{name:'Apply to join',exact:true}).click();
-  await expect(applicant.getByText('Application pending')).toBeVisible();
-  await leader.goto('/workspace/group');
-  const records=leader.locator('details.record').filter({hasText:'Browser Applicant '+info.project.name});
-  const pending=records.filter({has:leader.getByText('pending',{exact:true})});
-  await pending.getByLabel('Decision',{exact:true}).selectOption('declined');
-  await pending.getByLabel('Reason',{exact:true}).fill('A later application is welcome.');
-  await pending.getByRole('button',{name:'Save decision'}).click();
-  await expect(records.getByText('declined',{exact:true})).toBeVisible();
+  await expect(applicant.getByRole('heading', { name: 'Join a group to continue' })).toBeVisible();
   await applicant.goto('/workspace/group');
-  await expect(applicant.getByText('A later application is welcome.')).toBeVisible();
-  await group.getByRole('button',{name:'Apply to join',exact:true}).click();
-  await expect(group.getByText('Application pending')).toBeVisible();
+  await applicant.getByRole('link', { name: 'Gulmohar Collective', exact: true }).press('Enter');
+  await expect(applicant.getByRole('heading', { name: 'Gulmohar Collective', level: 1 })).toBeVisible();
+  await press(applicant, 'Apply to join');
+  await expect(applicant.getByText('Application pending')).toBeVisible();
+  await leader.goto('/workspace/members');
+  const request = section(leader, 'Membership requests').getByRole('article', { name });
+  await request.locator('summary').press('Enter');
+  await field(request, 'Reason').fill('A later application is welcome.');
+  await press(request, 'Decline request');
+  await expect(request).toHaveCount(0);
+  await applicant.goto('/workspace/group');
+  const card = applicant.locator('section.panel').filter({ has: applicant.getByRole('link', { name: 'Gulmohar Collective', exact: true }) });
+  await expect(card.getByText('Not accepted')).toBeVisible();
+  await expect(card.getByText('A later application is welcome.')).toBeVisible();
+  await press(card, 'Apply again');
+  await expect(card.getByText('Application pending')).toBeVisible();
   await leader.reload();
-  await pending.getByRole('button',{name:'Save decision'}).click();
-  await expect(records.getByText('approved',{exact:true})).toBeVisible();
+  await press(request, 'Approve');
+  await expect(section(leader, 'Members and skills').getByText(name)).toBeVisible();
   await applicant.reload();
-  await expect(applicant.getByRole('heading',{name:'My group',level:1})).toBeVisible();
-  await applicant.goto('/workspace');
-  await expect(applicant.getByRole('heading',{name:'Home',level:1})).toBeVisible();
-  await noOverflow(applicant);
-  await Promise.all([desktop.close(),mobile.close(),applicantContext.close()]);
+  await expect(applicant.getByRole('heading', { name: 'My group', level: 1 })).toBeVisible();
+  await Promise.all([desktop.close(), mobile.close(), third.close()]);
 });

@@ -1,5 +1,7 @@
 # WOMENOVA implementation and functionality audit
 
+> **Historical record from 2026-12-16.** It describes the first version, so parts of it are out of date. See the [README](../README.md) for the current version.
+
 The [December 17 product corrections](PRODUCT_CORRECTIONS.md) supersede the earlier public-page and access descriptions in this audit. The marketplace is now a signed-in Buyer feature, SHG Member onboarding uses the same dashboard before and after approval, and research and test credentials are available in team documentation.
 
 **Release decision — Hold public deployment.** The locally exercised workflows use real APIs and database records. Razorpay Test Mode remains unverified. Google rejected the configured Gemini credential during the live provider check. Provider verification and the remaining PRD gaps below keep the release on hold. A Render account is now available. This audit created no public Render service and published no judge URL.

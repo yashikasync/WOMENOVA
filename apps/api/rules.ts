@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { indiaDay, inDays } from '../../packages/shared/model.ts';
-import type { Candidate, Cost, Feasibility, Group, Order, Payment, Profile, PublicGroup, PublicProduct, State, User } from '../../packages/shared/model.ts';
+import { allocationReason, indiaDay, inDays } from '../../packages/shared/model.ts';
+import type { Allocation, Candidate, Cost, Feasibility, Group, Order, Pace, Payment, Profile, PublicGroup, PublicProduct, Stage, State, User } from '../../packages/shared/model.ts';
 
 export const id = randomUUID;
 export const now = () => new Date().toISOString();
@@ -16,16 +16,19 @@ export function ownGroup(s: State, actor: Profile) {
   requireThat(actor.role === 'leader' && group?.leaderId === actor.id, 'Leader access required.', 403);
   return group;
 }
-export function orderFor(s: State, actor: Profile, key: string) {
-  const order = s.orders.find(x => x.id === key);
-  const authorized = order && (
+export const leaderOf = (s: State, o: Pick<Order,'groupId'>) => s.groups.find(g => g.id === o.groupId)!.leaderId;
+export function canOpen(s: State, actor: Profile, order: Order) {
+  return (
     (actor.role === 'buyer' && order.buyerId === actor.id) ||
     (actor.role === 'leader' && order.groupId === actor.groupId) ||
     (actor.role === 'member' && actor.groupId === order.groupId &&
       (order.invitations.some(i => i.memberId === actor.id) || order.tasks.some(t=>t.memberId===actor.id) || order.payouts.some(p => p.voters.includes(actor.id)) ||
-      order.contributions.some(c => c.memberId === actor.id) || s.groups.find(g=>g.id===actor.groupId)?.qcDelegates.includes(actor.id)))
+      order.contributions.some(c => c.memberId === actor.id || (!c.verified && c.memberId === leaderOf(s, order))) || s.groups.find(g=>g.id===actor.groupId)?.qcDelegates.includes(actor.id)))
   );
-  requireThat(authorized, 'Order not found.', 404);
+}
+export function orderFor(s: State, actor: Profile, key: string) {
+  const order = s.orders.find(x => x.id === key);
+  requireThat(order && canOpen(s,actor,order), 'Order not found.', 404);
   return order;
 }
 export function profile({password: _password, ...publicFields}: User): Profile { return publicFields; }
@@ -50,10 +53,12 @@ export function event(s: State, o: Order, actor: string, name: string, detail = 
   if (recipient) tell(s,recipient,name,'/workspace/orders/'+o.id);
 }
 export const quoteOf = (o: Order) => o.quotes.at(-1);
+/** Goods have left the group, so its stock, equipment and people are free again. */
+export const shipped = (o: Order) => ['dispatched','delivered'].includes(o.status);
 export const closed = (o: Order) => ['declined','cancelled','completed'].includes(o.status);
 export function heldQuote(o: Order) {
   const q = quoteOf(o);
-  if (!closed(o) && o.status !== 'dispatched' && q && ['accepted','offered'].includes(q.state) &&
+  if (!closed(o) && !shipped(o) && q && ['accepted','offered'].includes(q.state) &&
       (o.payments.some(p=>p.paid&&!p.review) || q.expires > now())) return q;
 }
 export function reservedCapital(s: State, groupId: string, exclude?: string) {
@@ -68,7 +73,7 @@ export function reservedCapital(s: State, groupId: string, exclude?: string) {
 }
 export function equipmentBookings(orders:Order[],equipment:string,day:string) {
   return orders.reduce((booked,o)=>{
-    if(closed(o)||o.status==='dispatched')return booked;
+    if(closed(o)||shipped(o))return booked;
     const onDay=(work:{stage:number;start:string;end:string})=>work.start<=day&&day<=work.end&&o.product.stages[work.stage].equipment===equipment;
     if(o.tasks.length)return booked+o.tasks.filter(t=>t.done<t.units&&onDay(t)).length;
     const q=heldQuote(o);
@@ -86,6 +91,11 @@ export const inventory = (s: State, groupId: string, exclude?: string) => s.mate
 const sum = (values: number[]) => values.reduce((a,b)=>a+b,0);
 const pct = (n: number, p: number) => Math.floor((n*p+50)/100);
 export const netPaid = (o: Order) => sum(o.payments.filter(p=>p.paid&&!p.review).map(p=>p.amount))-sum(o.refunds.filter(r=>r.state==='processed'&&!r.reviewPaymentId).map(r=>r.amount??0));
+/** Everything captured for the order, before refunds. */
+export const captured = (o: Order) => sum(o.payments.filter(p=>p.paid&&!p.review).map(p=>p.amount));
+/** Agreed refunds lower the final price, so the balance is what was never captured. */
+export const balanceDue = (o: Order) => Math.max(0,(quoteOf(o)?.cost.buyerTotal??0)-captured(o));
+export const payable = (o: Order) => captured(o)?netPaid(o)+balanceDue(o):quoteOf(o)?.cost.buyerTotal??0;
 export const activePending = (o: Order) => o.refunds.some(r=>['requested','approved','submitted'].includes(r.state)||(!!r.reviewPaymentId&&r.state==='declined'));
 export const currentPayout = (o: Order) => o.payouts.at(-1);
 export const finalCollected = (o: Order) => sum(o.batches.filter(b=>b.stage===o.product.stages.length-1).map(b=>b.collected));
@@ -135,8 +145,54 @@ export function actualRawCost(s:State,o:Order) {
   }));
 }
 
-type PlanningOrder = Pick<Order,'id'|'groupId'|'product'|'quantity'|'date'|'materialIssued'|'invitations'|'tasks'>;
-export function plan(s: State, o: PlanningOrder, phase: Feasibility['phase'], options: {quantity?:number; absent?:string; delay?:number; remaining?:boolean} = {}): Feasibility {
+/** A rejected unit in a later stage used up one accepted unit from every stage before it. */
+export const rejectedAfter = (o: Pick<Order,'batches'>, stage: number) => sum(o.batches.filter(b=>b.stage>stage).map(b=>b.rejected));
+export const stageRequirement = (o: Pick<Order,'batches'|'quantity'>, stage: number, quantity = o.quantity) => quantity+rejectedAfter(o,stage);
+/** Units a stage still needs that no task covers, after later stages rejected finished work. */
+export const recoveryNeeded = (o: Order, stage: number) => o.tasks.length?Math.max(0,stageRequirement(o,stage)-sum(o.tasks.filter(t=>t.stage===stage).map(t=>t.units))):0;
+export const openRecovery = (o: Order, stage: number) => sum(o.invitations.filter(i=>i.recovery&&!i.activatedTaskId&&i.stage===stage&&i.expires>now()&&['pending','accepted'].includes(i.state)).map(i=>i.units));
+
+export const paceOf = (g: Group, memberId: string, skill: string): Pace => g.pace?.[memberId]?.[skill]??100;
+/** Units one member makes in an hour at a stage. Pay stays per unit and does not depend on pace. */
+export const unitsPerHour = (g: Group, memberId: string, stage: Stage) => Math.max(1,Math.floor(stage.perHour*paceOf(g,memberId,stage.skill)/100));
+export function daysWorked(worker: Profile, start: string, end: string) {
+  let days=0;
+  for (let day=start;day<=end;day=inDays(day,1)) if (worker.days.includes(new Date(day+'T00:00:00Z').getUTCDay())) days++;
+  return days;
+}
+/** Hours of accepted, unfinished work across every open order of the group. */
+export function openHours(s: State, g: Group, memberId: string) {
+  return Math.round(sum(s.orders.filter(o=>o.groupId===g.id&&!closed(o)&&!shipped(o)).flatMap(o=>o.tasks.filter(t=>t.memberId===memberId)
+    .map(t=>(t.units-t.done)/unitsPerHour(g,memberId,o.product.stages[t.stage])))));
+}
+export function recentPaid(s: State, groupId: string, days = 90) {
+  const since=new Date(Date.now()-days*86400000).toISOString(), paid=new Map<string,number>();
+  for (const order of s.orders.filter(x=>x.groupId===groupId)) {
+    const payout=currentPayout(order);
+    if (payout?.state!=='paid'||!payout.settledAt||payout.settledAt<since) continue;
+    for (const [worker,amount] of Object.entries(payout.lines)) paid.set(worker,(paid.get(worker)??0)+amount);
+  }
+  return paid;
+}
+/** Facts used to recommend work. Fair share comes first, then workload, then pace. */
+function allocationFacts(s: State, g: Group, peers: Profile[]) {
+  const paid=recentPaid(s,g.id), open=new Map(peers.map(p=>[p.id,openHours(s,g,p.id)]));
+  const averagePaid=peers.length?sum(peers.map(p=>paid.get(p.id)??0))/peers.length:0;
+  const averageOpen=peers.length?sum([...open.values()])/peers.length:0;
+  const orders=s.orders.filter(o=>o.groupId===g.id);
+  return (worker: Profile, stage: Stage): Allocation => {
+    const record=quality(orders,worker.id);
+    return {skill:stage.skill,pace:paceOf(g,worker.id,stage.skill),hours:worker.hours,openHours:open.get(worker.id)??0,recentPaid:paid.get(worker.id)??0,
+      lowerPaid:(paid.get(worker.id)??0)<averagePaid,lighterLoad:(open.get(worker.id)??0)<averageOpen,
+      pastTasks:record.completedTasks,onTime:record.completedTasks?record.onTimeTasks:null,perDay:worker.hours*unitsPerHour(g,worker.id,stage)};
+  };
+}
+
+type PlanningOrder = Pick<Order,'id'|'groupId'|'product'|'quantity'|'date'|'materialIssued'|'invitations'|'tasks'|'batches'>;
+/** Members' agreement still counts after a buyer asks for a change or a quote expires, so the leader can quote again. */
+export const planPhase = (o: Order): Feasibility['phase'] => o.status==='production' ? 'rolling'
+  : o.status==='inviting' || ['planning','quoted','accepted'].includes(o.status) && o.invitations.some(i=>i.state==='accepted'&&i.expires>now()) ? 'confirmed' : 'preliminary';
+export function plan(s: State, o: PlanningOrder, phase: Feasibility['phase'], options: {quantity?:number; absent?:string; delay?:number; remaining?:boolean; fromProgress?:boolean} = {}): Feasibility {
   const group = s.groups.find(g=>g.id===o.groupId)!;
   const quantity = options.quantity ?? o.quantity;
   const materials = inventory(s,o.groupId,o.id);
@@ -145,7 +201,7 @@ export function plan(s: State, o: PlanningOrder, phase: Feasibility['phase'], op
   const shortage = o.product.materials.flatMap(b=>{
     const material = materials.find(m=>m.id===b.materialId);
     let available = (material?.unallocated??0) + (o.materialIssued[b.materialId]??0);
-    const demand=b.quantity*quantity;
+    const demand=b.quantity*(stageRequirement(o,0,quantity)+sum(o.batches.filter(x=>x.stage===0).map(x=>x.rejected)));
     const outstanding=s.movements.filter(m=>m.groupId===o.groupId&&m.materialId===b.materialId&&m.kind==='planned'&&m.expected&&m.expected>=today)
       .sort((a,b)=>a.expected!.localeCompare(b.expected!));
     for(const delivery of outstanding) {
@@ -160,17 +216,13 @@ export function plan(s: State, o: PlanningOrder, phase: Feasibility['phase'], op
   const candidates: Candidate[] = [];
   const peers = s.users.filter(u=>u.role==='member' && u.groupId===o.groupId && u.id!==options.absent);
   const otherOrders = s.orders.filter(x=>x.id!==o.id && x.groupId===o.groupId && !closed(x));
-  const since = new Date(Date.now()-90*86400000).toISOString();
-  const opportunity = new Map<string,number>();
-  for (const order of s.orders.filter(x=>x.groupId===o.groupId)) {
-    const payout=currentPayout(order);
-    if(payout?.state!=='paid'||!payout.settledAt||payout.settledAt<since) continue;
-    for (const [worker,amount] of Object.entries(payout.lines)) opportunity.set(worker,(opportunity.get(worker)??0)+amount);
-  }
+  const factsFor=allocationFacts(s,group,peers);
+  let unscheduled=0;
   let cursor = inDays(supplyDate,1+(options.delay??0));
   let alternativeQuantity = quantity;
   const current = now();
   const stages = o.product.stages.map((stage,index)=>{
+    const required = stageRequirement(o,index,quantity);
     const actual = sum(o.tasks.filter(t=>t.stage===index).map(t=>t.done));
     const accepted = o.invitations.filter(inv=>inv.stage===index && inv.state==='accepted' && (phase==='rolling'||inv.expires>current) && inv.memberId!==options.absent);
     const protectedWork = options.remaining ? o.invitations.filter(inv=>inv.stage===index&&inv.expires>current&&['accepted','pending'].includes(inv.state)) : [];
@@ -180,12 +232,14 @@ export function plan(s: State, o: PlanningOrder, phase: Feasibility['phase'], op
     const eligible = peers.filter(u=>group.verified[u.id]?.includes(stage.skill) && u.skills.includes(stage.skill) && u.hours>0 && u.days.length &&
       (!stage.equipment || group.equipment.includes(stage.equipment)) &&
       (!options.remaining || !o.invitations.some(i=>i.memberId===u.id&&i.stage===index&&i.expires>current&&i.state!=='withdrawn')))
-      .sort((a,b)=>(opportunity.get(a.id)??0)-(opportunity.get(b.id)??0)||a.name.localeCompare(b.name));
+      .map(u=>({...u,facts:factsFor(u,stage)}))
+      .sort((a,b)=>a.facts.recentPaid-b.facts.recentPaid||a.facts.openHours-b.facts.openHours||b.facts.pace-a.facts.pace||a.name.localeCompare(b.name));
     const protectedUnits=sum(protectedWork.map(i=>i.units));
-    let remaining = Math.max(0,quantity-(phase==='preliminary'?protectedUnits:actual));
+    let remaining = Math.max(0,required-(phase==='preliminary'&&!options.fromProgress?protectedUnits:actual));
+    const target = remaining;
     let availableByDeadline = 0;
     const equipmentLimit=stage.equipment?group.equipmentCapacity?.[stage.equipment]??Infinity:Infinity;
-    const capacity = sum(eligible.map(u=>u.hours*stage.perHour).sort((a,b)=>b-a).slice(0,equipmentLimit));
+    const capacity = sum(eligible.map(u=>u.facts.perDay).sort((a,b)=>b-a).slice(0,equipmentLimit));
     const start = cursor;
     const scheduled = new Map<string,Candidate>();
     for (let elapsed=0; elapsed<90 && (remaining>0 || cursor<=o.date); elapsed++,cursor=inDays(cursor,1)) {
@@ -204,36 +258,43 @@ export function plan(s: State, o: PlanningOrder, phase: Feasibility['phase'], op
       const firstWorkingDay = scheduled.size===0;
       for (const worker of canWork) {
         const committed = committedFor(worker.id);
-        const cap = worker.hours*stage.perHour;
+        const cap = worker.facts.perDay;
         const prior = stops.get(worker.id) ?? 0;
         const available = phase==='preliminary' ? cap : Math.max(0,Math.min(cap,committed-prior));
         if (cursor<o.date) availableByDeadline+=available;
         let limit = available;
-        if (phase==='preliminary' && firstWorkingDay) limit=Math.min(available,Math.ceil((quantity-protectedUnits)/Math.max(1,canWork.length)));
+        if (phase==='preliminary' && firstWorkingDay) limit=Math.min(available,Math.ceil(target/Math.max(1,canWork.length)));
         const allot = Math.min(remaining,limit);
         if (allot<=0) continue;
         remaining-=allot;
         stops.set(worker.id,prior+allot);
         const item = scheduled.get(worker.id);
         if (item) { item.units+=allot; item.end=cursor; }
-        else scheduled.set(worker.id,{memberId:worker.id,name:worker.name,stage:index,units:allot,rate:stage.rate,start:cursor,end:cursor,reason:'Verified skill and availability. Priority considers paid work in the past 90 days.'});
+        else scheduled.set(worker.id,{memberId:worker.id,name:worker.name,stage:index,units:allot,rate:stage.rate,start:cursor,end:cursor,reason:allocationReason(worker.name,worker.facts),facts:worker.facts});
       }
       if (!remaining) break;
     }
+    unscheduled+=remaining;
     if (remaining) bottlenecks.push(stage.name+': '+(capacity ? remaining+' units lack scheduled capacity or consent.' : 'No verified compatible capacity.'));
     if (remaining&&Number.isFinite(equipmentLimit))bottlenecks.push(stage.equipment+': '+equipmentLimit+' shared equipment slots per day.');
     if (phase==='confirmed' && consented!==quantity) bottlenecks.push(stage.name+': consent covers '+consented+' of '+quantity+' units.');
+    if (phase==='rolling'&&consented<required) bottlenecks.push(stage.name+': '+(required-consented)+' replacement units need a member after later rejections.');
     if (phase==='rolling'&&o.tasks.some(t=>t.stage===index&&t.done<t.units&&t.blocker)) bottlenecks.push(stage.name+': an active worker reported a blocker.');
-    alternativeQuantity=Math.min(alternativeQuantity,remaining?Math.min(quantity,actual+availableByDeadline):quantity);
+    alternativeQuantity=Math.min(alternativeQuantity,remaining?Math.max(0,Math.min(quantity,actual+availableByDeadline-rejectedAfter(o,index))):quantity);
     candidates.push(...scheduled.values());
     for (const assigned of protectedWork) if(assigned.end>cursor)cursor=assigned.end;
     const days = Math.max(1,Math.round((Date.parse(cursor)-Date.parse(start))/86400000)+1);
     cursor=inDays(cursor,1);
-    return {name:stage.name,required:quantity,capacity,consented,done:actual,days};
+    return {name:stage.name,required,capacity,consented,done:actual,days};
   });
   const date = inDays(cursor,2);
   if (date>o.date) bottlenecks.push('Allow time for quality checks, packing and delivery. Suggested '+date+'.');
-  return {phase,feasible:!!stages.length && bottlenecks.length===0,date,bottlenecks,candidates,shortage,stages,alternativeQuantity,timestamp:current};
+  return {phase,feasible:!!stages.length && bottlenecks.length===0,date,bottlenecks,candidates,shortage,stages,alternativeQuantity,unscheduled,timestamp:current};
+}
+/** Compares today's plan with one change. Both sides use the same calculation on the work that is still left. */
+export function simulate(s: State, o: Order, change: {quantity?:number; absent?:string; delay?:number}) {
+  const running=o.status==='production', base={fromProgress:running};
+  return {started:running,current:plan(s,o,'preliminary',base),proposed:plan(s,o,'preliminary',{...change,...base})};
 }
 
 export function quality(orders: Order[], memberId?:string) {
@@ -280,10 +341,12 @@ export function quality(orders: Order[], memberId?:string) {
 }
 export function feeOnNetCapture(o:Order) {
   const available = netPaid(o), cost = quoteOf(o)?.cost;
-  if(!available||!cost||!o.payments.some(p=>p.paid&&!p.review&&['balance','full'].includes(p.step)))return 0;
+  if(!available||!cost||balanceDue(o)>0)return 0;
   const prorate=(amount:number)=>Number(BigInt(amount)*BigInt(available)/BigInt(cost.buyerTotal));
   return Math.min(cost.buyerFee,prorate(cost.buyerFee))+Math.min(cost.sellerFee,prorate(cost.sellerFee));
 }
+/** Actual costs replace the quoted estimate as soon as one is recorded. */
+export const otherCost = (o: Order) => o.expenses.length?{amount:sum(o.expenses.map(e=>e.amount)),actual:true}:{amount:quoteOf(o)?.cost.other??0,actual:false};
 export function settlements(o: Order) {
   const available=netPaid(o), fees=feeOnNetCapture(o);
   const collected=paidTotal(o.payments),refunded=sum(o.refunds.filter(r=>r.state==='processed').map(r=>r.amount??0));

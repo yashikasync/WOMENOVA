@@ -1,109 +1,176 @@
-import { useCallback, useEffect, useId, useRef, useState, createContext, useContext } from 'react';
-import type { FormEvent, ReactNode, InputHTMLAttributes } from 'react';
-import { ArrowUpRight, CircleAlert, LoaderCircle } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import type { FormEvent, InputHTMLAttributes, ReactNode } from 'react';
+import { ArrowUpRight, Check, ChevronRight, CircleAlert, CircleCheck, Info, LoaderCircle, TriangleAlert, Volume2, X } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { Link } from 'react-router';
-import { err } from './api.ts';
-import type { Language } from '../../../packages/shared/model.ts';
-import { hindiWorkspace } from './hindi.ts';
+import { ApiError, err } from './api.ts';
+import { Locale, statusName, unitsText, useL } from './i18n.ts';
+import type { Attention, Language, Order } from '../../../packages/shared/model.ts';
 
-const translations:Record<string,string>={
-  ...hindiWorkspace,
-  'Overview':'अवलोकन','Marketplace':'बाज़ार','Sign in':'साइन इन','Sign out':'साइन आउट',
-  'My orders':'मेरे ऑर्डर','Orders':'ऑर्डर','Home':'होम','Work':'काम','Earnings':'कमाई','Profile':'प्रोफ़ाइल',
-  'My group':'मेरा समूह','Discover groups':'समूह खोजें','Notifications':'सूचनाएँ','Assistant':'सहायक',
-  'Email':'ईमेल','Password':'पासवर्ड','Name':'नाम','Phone':'फ़ोन','Location':'स्थान','Save profile':'प्रोफ़ाइल सहेजें',
-  'Available hours per day':'प्रतिदिन उपलब्ध घंटे','Working days':'काम के दिन','Skills':'कौशल','Experience':'अनुभव',
-  'Work invitations':'काम के निमंत्रण','Accepted tasks':'स्वीकृत काम','Accept work':'काम स्वीकार करें',
-  'Decline':'अस्वीकार करें','Counteroffer':'वैकल्पिक प्रस्ताव','Expiry':'समाप्ति','Units':'इकाइयाँ',
-  'Update progress':'प्रगति दर्ज करें','Additional units':'नई तैयार इकाइयाँ','Notes':'टिप्पणी','Blocker':'रुकावट',
-  'Save draft':'मसौदा सहेजें','Send progress':'प्रगति भेजें','Send saved draft':'सहेजा मसौदा भेजें','Discard draft':'मसौदा हटाएँ',
-  'Read aloud':'सुनें','Pending':'लंबित','Verified earnings':'सत्यापित कमाई','Paid (demo)':'भुगतान (डेमो)',
-  'Approved, awaiting payout':'स्वीकृत, भुगतान बाकी','Contribution records':'योगदान का विवरण','Payout review':'भुगतान की समीक्षा',
-  'Your proposed amount':'आपकी प्रस्तावित राशि','Approve payout':'भुगतान स्वीकृत करें','Vote against':'असहमति दर्ज करें',
-  'Raise a dispute':'आपत्ति दर्ज करें','Reason':'कारण','Submit':'भेजें','My applications':'मेरे आवेदन',
-  'Join with code':'कोड से जुड़ें','Join code':'जुड़ने का कोड','Request to join':'जुड़ने का अनुरोध',
-  'Withdraw':'वापस लें','Apply to join':'जुड़ने के लिए आवेदन करें','Filter by location':'स्थान से छाँटें',
-  'Filter by category':'श्रेणी से छाँटें','Filter by skill':'कौशल से छाँटें','Message':'संदेश','All categories':'सभी श्रेणियाँ',
-  'Search':'खोजें','Search products':'उत्पाद खोजें','Quantity':'मात्रा','Delivery date':'डिलीवरी की तारीख',
-  'Delivery address':'डिलीवरी का पता','Customization':'अनुकूलन','Budget (₹)':'बजट (₹)','Send request':'अनुरोध भेजें',
-  'Bulk request':'थोक अनुरोध','Open workspace':'कार्यस्थल खोलें','Buyer':'खरीदार','SHG Leader':'समूह प्रमुख','SHG Member':'समूह सदस्य',
-  'Create account':'खाता बनाएँ','Voice and text assistant':'आवाज़ और लेखन सहायक','Ask the assistant':'सहायक से पूछें',
-  'Start microphone':'माइक शुरू करें','Stop microphone':'माइक रोकें','Confirm this progress update':'इस प्रगति की पुष्टि करें',
-  'Accept this work invitation':'इस काम का निमंत्रण स्वीकार करें','Decline this work invitation':'इस काम का निमंत्रण अस्वीकार करें',
-  'Confirm this blocker report':'इस रुकावट की पुष्टि करें','Invitation decision recorded.':'निमंत्रण का निर्णय दर्ज हुआ।','Blocker reported.':'रुकावट दर्ज हुई।','Progress recorded.':'प्रगति दर्ज हुई।',
-  'This browser can use typed input.':'इस ब्राउज़र में आप लिखकर पूछ सकते हैं।',
-  'No records yet.':'अभी कोई रिकॉर्ड नहीं है।','No pending invitations.':'कोई निमंत्रण लंबित नहीं है।','No active tasks.':'अभी कोई सक्रिय काम नहीं है।',
-  'No earnings recorded yet.':'अभी कमाई दर्ज नहीं हुई है।','Back to orders':'ऑर्डर पर वापस जाएँ','Details':'विवरण',
-  'Offline':'ऑफ़लाइन','Offline drafts':'ऑफ़लाइन मसौदे','Saved on this device':'इस डिवाइस पर सहेजे गए','Progress draft':'प्रगति का मसौदा',
-  'Support contribution draft':'सहायक काम का मसौदा','Clear drafts on this device':'इस डिवाइस से मसौदे हटाएँ',
-  'No offline drafts available.':'कोई ऑफ़लाइन मसौदा उपलब्ध नहीं है।','Reconnect to sign in and send your saved changes.':'साइन इन करने और सहेजे गए बदलाव भेजने के लिए इंटरनेट से जुड़ें।',
-  'Open test checkout':'परीक्षण भुगतान खोलें','Pay balance':'बाकी राशि चुकाएँ','Payment receipts':'भुगतान रसीदें',
-  'Accept quote':'मूल्य प्रस्ताव स्वीकार करें','Payment option':'भुगतान विकल्प','Buyer service fee (2%)':'खरीदार सेवा शुल्क (2%)',
-  'Base price':'मूल कीमत','Total payable':'कुल देय','Delivery commitment':'तय डिलीवरी की तारीख','Terms':'शर्तें','Paid':'भुगतान हुआ',
-  'Raw material advance':'कच्चे माल का अग्रिम','Balance after QC':'गुणवत्ता जाँच के बाद बाकी राशि','Send revision request':'संशोधन अनुरोध भेजें',
-  'Confirm delivery':'डिलीवरी की पुष्टि करें','Delivery tracking':'डिलीवरी की स्थिति','Carrier':'कूरियर कंपनी','Tracking reference':'ट्रैकिंग नंबर',
-  'Production and quality':'उत्पादन और गुणवत्ता','Units accepted after inspection':'जाँच में स्वीकृत इकाइयाँ','Units ready for dispatch':'भेजने के लिए तैयार इकाइयाँ',
-  'Delivery changes':'डिलीवरी में बदलाव','Accept new delivery date':'नई डिलीवरी तारीख स्वीकार करें','Decline new delivery date':'नई डिलीवरी तारीख अस्वीकार करें',
-  'Order support':'ऑर्डर सहायता','Cancel request':'अनुरोध रद्द करें','Open refund review':'धनवापसी की समीक्षा शुरू करें',
-  'Batches and quality checks':'बैच और गुणवत्ता जाँच','Submit completed rework':'सुधारा हुआ काम जमा करें','Reworked units':'सुधारी गई इकाइयाँ',
-  'Log support contribution':'सहायक काम दर्ज करें','Agreed task':'तय किया गया काम','Contribution reference':'योगदान का संदर्भ',
-  'Agreed rate (₹ per unit)':'तय दर (₹ प्रति इकाई)','Group total':'समूह की कुल राशि','Approvals':'स्वीकृतियाँ','Version':'संस्करण','Calendar':'काम की तारीखें',
-  'Basic details':'मूल जानकारी','Account details':'खाते की जानकारी','Generate recovery key':'खाता वापसी की कुंजी बनाएँ',
-  'Leave group':'समूह छोड़ें','Mark all read':'सभी को पढ़ा हुआ चिह्नित करें','Order timeline':'ऑर्डर की समयरेखा',
-  'Request a work handoff':'काम किसी और सदस्य को देने का अनुरोध','Send handoff request':'काम सौंपने का अनुरोध भेजें',
-  'Your quality records':'आपकी गुणवत्ता जाँच','Physical inspections':'भौतिक जाँच','First-pass acceptance':'पहली जाँच में स्वीकृति','Tasks completed on time':'समय पर पूरे हुए काम',
-  'requested':'अनुरोध मिला','planning':'योजना बन रही है','inviting':'निमंत्रण भेजे गए','quoted':'मूल्य प्रस्ताव मिला','accepted':'स्वीकृत',
-  'production':'उत्पादन','ready':'तैयार','dispatched':'भेजा गया','completed':'पूरा','declined':'अस्वीकृत','cancelled':'रद्द',
-  'pending':'लंबित','approved':'स्वीकृत','withdrawn':'वापस लिया','closed':'बंद','review':'समीक्षा','paid':'भुगतान हुआ',
-};
-export const Locale=createContext<{lang:Language; setLang:(value:Language)=>void}>({lang:'en',setLang:()=>{}});
-export const useL=()=>{const {lang}=useContext(Locale);return (label:string)=>lang==='hi'?(translations[label]??label):label};
-export function Brand({to='/'}:{to?:string}){return <Link className="brand" to={to} aria-label={to==='/'?'Womenova home':'Womenova workspace'}><img className="brand-icon" src="/womenova-mark.svg" width={40} height={40} alt=""/><span className="brand-name">Womenova</span></Link>}
-export function Button({children,variant='',...props}:React.ButtonHTMLAttributes<HTMLButtonElement>&{variant?:string}) {
-  return <button {...props} className={('button '+variant+' '+(props.className??'')).trim()}>{children}</button>;
+export { Locale, statusName, useL, useSay } from './i18n.ts';
+
+export function Brand({ to = '/' }: { to?: string }) {
+  return <Link className="brand" to={to} aria-label={to === '/' ? 'Womenova home' : 'Womenova workspace'}><img className="brand-icon" src="/womenova-mark.svg" width={40} height={40} alt=""/><span className="brand-name">Womenova</span></Link>;
 }
-export function Go({to,children,variant='',arrow=false}:{to:string;children:ReactNode;variant?:string;arrow?:boolean}) {return <Link className={'button '+variant} to={to}>{children}{arrow&&<ArrowUpRight size={17}/>}</Link>}
-export function Badge({children,tone=''}:{children:ReactNode;tone?:string}){return <span className={'badge '+tone}>{children}</span>}
-export function Status({value}:{value:string}){const t=useL();return <Badge tone={['ready','paid','completed','approved','accepted'].includes(value)?'success':['declined','cancelled'].includes(value)?'danger':''}>{t(value.replaceAll('_',' '))}</Badge>}
-export function Field({label,...attrs}:InputHTMLAttributes<HTMLInputElement>&{label:string}){const t=useL();return <label className="field"><span>{t(label)}</span><input {...attrs}/></label>}
-export function Area({label,...attrs}:React.TextareaHTMLAttributes<HTMLTextAreaElement>&{label:string}){
-  const t=useL(),labelId=useId();
-  return <label className="field"><span id={labelId}>{t(label)}</span><textarea rows={3} {...attrs} aria-labelledby={labelId}/></label>;
+export function Button({ children, variant = '', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string }) {
+  return <button {...props} className={('button ' + variant + ' ' + (props.className ?? '')).trim()}>{children}</button>;
 }
-export function Choice({label,children,...attrs}:React.SelectHTMLAttributes<HTMLSelectElement>&{label:string;children:ReactNode}){
-  const t=useL(),labelId=useId();
-  return <label className="field"><span id={labelId}>{t(label)}</span><select {...attrs} aria-labelledby={labelId}>{children}</select></label>;
+export function Go({ to, children, variant = '', arrow = false }: { to: string; children: ReactNode; variant?: string; arrow?: boolean }) {
+  return <Link className={'button ' + variant} to={to}>{children}{arrow && <ArrowUpRight size={17}/>}</Link>;
 }
-export function Panel({title,children,sub,aside}:{title?:string;sub?:string;aside?:ReactNode;children:ReactNode}){
-  const t=useL();return <section className="panel">{title&&<div className="panel-head"><div><h2>{t(title)}</h2>{sub&&<p>{t(sub)}</p>}</div>{aside}</div>}{children}</section>;
+export function Badge({ children, tone = '' }: { children: ReactNode; tone?: string }) {
+  const t = useL();
+  return <span className={'badge ' + tone}>{typeof children === 'string' ? t(children) : children}</span>;
 }
-export function ErrorText({message}:{message:string}){return message?<p role="alert" className="feedback error"><CircleAlert size={17}/>{message}</p>:null}
-export function Empty({children='No records yet.'}:{children?:string}){const t=useL();return <p className="empty">{t(children)}</p>}
-export function Loading(){return <div className="loading" role="status"><LoaderCircle size={20}/> Loading…</div>}
-export function PageTitle({name,description,aside,kicker}:{name:string;description?:string;aside?:ReactNode;kicker?:string}) {
-  const t=useL();return <div className="page-title"><div>{kicker&&<div className="eyebrow">{kicker}</div>}<h1>{t(name)}</h1>{description&&<p>{t(description)}</p>}</div>{aside}</div>;
+const good = ['ready', 'paid', 'completed', 'approved', 'accepted', 'delivered', 'processed'], bad = ['declined', 'cancelled', 'expired', 'rejected'], busy = ['production', 'dispatched', 'submitted'];
+export function Status({ value }: { value: string }) {
+  return <Badge tone={good.includes(value) ? 'success' : bad.includes(value) ? 'danger' : busy.includes(value) ? 'busy' : ''}>{statusName(value)}</Badge>;
 }
-export function Form({children,submit,onSubmit,success='Saved.',className='',variant=''}:{children?:ReactNode;submit:string;onSubmit:(d:FormData)=>Promise<unknown>;success?:string;className?:string;variant?:string}){
-  const t=useL(), [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
-  async function handle(e:FormEvent<HTMLFormElement>) {
-    e.preventDefault();setBusy(true);setError('');setMessage('');
-    try {await onSubmit(new FormData(e.currentTarget));setMessage(success)} catch(e){setError(err(e))} finally {setBusy(false)}
+function Label({ label, required }: { label: string; required?: boolean }) {
+  const t = useL();
+  return <>{t(label)}{required && <i aria-hidden="true" className="required">*</i>}</>;
+}
+export function Field({ label, hint, ...attrs }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
+  const t = useL(), labelId = useId(), hintId = useId();
+  return <label className="field"><span id={labelId}><Label label={label}/></span><input {...attrs} placeholder={attrs.placeholder && t(attrs.placeholder)} aria-labelledby={labelId} aria-describedby={hint ? hintId : undefined}/>{hint && <small id={hintId}>{t(hint)}</small>}</label>;
+}
+export function Area({ label, ...attrs }: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string }) {
+  const t = useL(), labelId = useId();
+  return <label className="field"><span id={labelId}><Label label={label}/></span><textarea rows={3} {...attrs} placeholder={attrs.placeholder && t(attrs.placeholder)} aria-labelledby={labelId}/></label>;
+}
+export function Choice({ label, children, ...attrs }: React.SelectHTMLAttributes<HTMLSelectElement> & { label: string; children: ReactNode }) {
+  const labelId = useId();
+  return <label className="field"><span id={labelId}><Label label={label}/></span><select {...attrs} aria-labelledby={labelId}>{children}</select></label>;
+}
+export function CheckBox({ label, ...attrs }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
+  const t = useL();
+  return <label className="check"><input type="checkbox" {...attrs}/><span>{t(label)}</span></label>;
+}
+export function Panel({ title, children, sub, aside, className = '' }: { title?: string; sub?: string; aside?: ReactNode; children?: ReactNode; className?: string }) {
+  const t = useL(), headingId = useId();
+  return <section className={'panel ' + className} aria-labelledby={title ? headingId : undefined}>{title && <div className="panel-head"><div><h2 id={headingId}>{t(title)}</h2>{sub && <p>{t(sub)}</p>}</div>{aside}</div>}{children}</section>;
+}
+export function ErrorText({ message }: { message: string }) {
+  const t = useL();
+  return message ? <p role="alert" className="feedback error"><CircleAlert size={17}/><span>{t(message)}</span></p> : null;
+}
+export function Note({ children, tone = '' }: { children: ReactNode; tone?: '' | 'warning' }) {
+  return <p className={'feedback ' + tone}>{tone ? <TriangleAlert size={17}/> : <Info size={17}/>}<span>{children}</span></p>;
+}
+export function Empty({ children = 'No records yet.', icon: Icon, action }: { children?: string; icon?: LucideIcon; action?: ReactNode }) {
+  const t = useL();
+  return <div className={'empty ' + (Icon ? 'large' : '')}>{Icon && <span className="empty-icon"><Icon size={24}/></span>}<p>{t(children)}</p>{action}</div>;
+}
+export function Loading({ label = 'Loading…' }: { label?: string }) {
+  const t = useL();
+  return <div className="skeleton" role="status"><span className="visually-hidden">{t(label)}</span><i/><i/><i/></div>;
+}
+export function PageTitle({ name, description, aside, kicker }: { name: string; description?: string; aside?: ReactNode; kicker?: string }) {
+  const t = useL();
+  return <div className="page-title"><div>{kicker && <div className="eyebrow">{t(kicker)}</div>}<h1>{t(name)}</h1>{description && <p>{t(description)}</p>}</div>{aside}</div>;
+}
+export function Kpi({ label, value, note, to }: { label: string; value: ReactNode; note?: ReactNode; to?: string }) {
+  const t = useL(), body = <><span>{t(label)}</span><strong>{value}</strong>{note && <small>{note}</small>}</>;
+  return to ? <Link className="metric" to={to}>{body}</Link> : <div className="metric">{body}</div>;
+}
+export function Units({ n }: { n: number }) {
+  return unitsText(n, useContext(Locale).lang);
+}
+export function Pairs({ data }: { data: [string, ReactNode][] }) {
+  const t = useL();
+  return <dl className="details">{data.map(([k, v]) => <div key={k}><dt>{t(k)}</dt><dd>{v}</dd></div>)}</dl>;
+}
+export function Tabs({ tabs, value, onChange, label }: { tabs: [string, string, number?][]; value: string; onChange: (id: string) => void; label: string }) {
+  const t = useL();
+  return <div className="tabs" role="group" aria-label={t(label)}>{tabs.map(([id, title, count]) => <button type="button" key={id} aria-pressed={id === value} onClick={() => onChange(id)}>{t(title)}{!!count && <i>{count}</i>}</button>)}</div>;
+}
+/** A list of things to act on. Urgent items carry an icon and a word, not only a colour. */
+export function AttentionList({ items, limit = 6, links = true }: { items: Attention[]; limit?: number; links?: boolean }) {
+  const { lang } = useContext(Locale), t = useL(), [all, showAll] = useState(false);
+  if (!items.length) return <div className="all-clear"><CircleCheck size={20}/><p>{t('You are up to date. Nothing needs your attention.')}</p></div>;
+  return <><ul className="attention">{items.slice(0, all ? undefined : limit).map(a => {
+    const body = <><span className="attention-icon">{a.level === 'urgent' ? <TriangleAlert size={17}/> : a.level === 'action' ? <ChevronRight size={17}/> : <Info size={17}/>}</span><span>{a.level === 'urgent' && <b>{t('Urgent')} · </b>}{a.text[lang]}</span></>;
+    return <li key={a.id} className={a.level}>{links ? <Link to={a.link}>{body}</Link> : <div>{body}</div>}</li>;
+  })}</ul>{items.length > limit && !all && <Button variant="quiet" type="button" onClick={() => showAll(true)}>{t('Show all')} ({items.length})</Button>}</>;
+}
+const steps: [string, Order['status'][]][] = [['Request', ['requested']], ['Plan', ['planning', 'inviting']], ['Quote', ['quoted']], ['Payment', ['accepted']], ['Production', ['production']], ['Ready', ['ready']], ['Dispatched', ['dispatched']], ['Delivered', ['delivered', 'completed']]];
+export function Progress({ status }: { status: Order['status'] }) {
+  const t = useL(), at = steps.findIndex(([, list]) => list.includes(status));
+  if (at < 0) return null;
+  return <ol className="stepper" aria-label={t('Order progress')}>{steps.map(([name], i) => {
+    const done = i < at || status === 'completed', now = i === at && !done;
+    return <li key={name} className={done ? 'done' : now ? 'now' : ''} aria-current={now ? 'step' : undefined}><i>{done ? <Check size={13}/> : i + 1}</i><span>{t(name)}</span></li>;
+  })}</ol>;
+}
+
+type Toast = { id: number; text: string; error?: boolean };
+type Question = { title: string; body?: string; confirm: string; danger?: boolean };
+const Feedback = createContext<{ toast: (text: string, error?: boolean) => void; ask: (question: Question) => Promise<boolean> }>({ toast: () => {}, ask: async () => false });
+export const useFeedback = () => useContext(Feedback);
+/** Short messages and confirmation dialogs for the whole site. */
+export function FeedbackHost({ children }: { children: ReactNode }) {
+  const t = useL(), [toasts, setToasts] = useState<Toast[]>([]), [question, setQuestion] = useState<Question>();
+  const answer = useRef<(value: boolean) => void>(undefined), dialog = useRef<HTMLDialogElement>(null), next = useRef(0), titleId = useId();
+  const toast = useCallback((text: string, error = false) => {
+    const id = ++next.current;
+    setToasts(list => [...list.slice(-2), { id, text, error }]);
+    setTimeout(() => setToasts(list => list.filter(x => x.id !== id)), error ? 8000 : 4500);
+  }, []);
+  const ask = useCallback((q: Question) => new Promise<boolean>(resolve => { answer.current?.(false); answer.current = resolve; setQuestion(q); }), []);
+  useEffect(() => { if (question) dialog.current?.showModal(); }, [question]);
+  function finish(value: boolean) { answer.current?.(value); answer.current = undefined; dialog.current?.close(); setQuestion(undefined); }
+  return <Feedback.Provider value={{ toast, ask }}>{children}
+    <div className="toasts" aria-live="polite">{toasts.map(x => <div className={'toast ' + (x.error ? 'error' : '')} key={x.id} role={x.error ? 'alert' : 'status'}>{x.error ? <CircleAlert size={18}/> : <CircleCheck size={18}/>}<span>{t(x.text)}</span>
+      <button type="button" aria-label={t('Dismiss')} onClick={() => setToasts(list => list.filter(y => y.id !== x.id))}><X size={16}/></button></div>)}</div>
+    {question && <dialog ref={dialog} className="dialog" aria-labelledby={titleId} onCancel={e => { e.preventDefault(); finish(false); }}>
+      <h2 id={titleId}>{t(question.title)}</h2>{question.body && <p>{t(question.body)}</p>}
+      <div className="action-row"><Button type="button" variant="secondary" onClick={() => finish(false)}>{t('Go back')}</Button><Button type="button" variant={question.danger ? 'danger' : ''} onClick={() => finish(true)} autoFocus>{t(question.confirm)}</Button></div>
+    </dialog>}
+  </Feedback.Provider>;
+}
+export function Form({ children, submit, onSubmit, success = 'Saved.', className = '', variant = '', confirm, disabled }: { children?: ReactNode; submit: string; onSubmit: (d: FormData) => Promise<unknown>; success?: string; className?: string; variant?: string; confirm?: Omit<Question, 'confirm'>; disabled?: boolean }) {
+  const t = useL(), { toast, ask } = useFeedback(), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  async function handle(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget, data = new FormData(form);
+    if (confirm && !await ask({ confirm: submit, ...confirm })) return;
+    setBusy(true); setError('');
+    try { await onSubmit(data); if (success) toast(success); }
+    catch (e) {
+      setError(err(e));
+      const marked = (e instanceof ApiError ? e.fields : []).map(name => form.elements.namedItem(name)).filter(x => x instanceof HTMLElement);
+      marked.forEach(x => x.setAttribute('aria-invalid', 'true')); marked[0]?.focus();
+    } finally { setBusy(false); }
   }
-  return <form className={'form '+className} onSubmit={handle}>{children}<div className="action-row"><Button variant={variant} disabled={busy}>{busy?'Working…':t(submit)}</Button>{message&&<span role="status" className="success-text">{message}</span>}</div><ErrorText message={error}/></form>;
+  return <form className={'form ' + className} onSubmit={handle} onInput={e => (e.target as HTMLElement).removeAttribute('aria-invalid')} aria-busy={busy}>{children}
+    <div className="action-row"><Button variant={variant} disabled={busy || disabled}>{busy && <LoaderCircle className="spin" size={17}/>}{t(busy ? 'Working…' : submit)}</Button></div><ErrorText message={error}/></form>;
 }
-export function useResource<T>(load:()=>Promise<T>,dependencies:unknown[],interval=0) {
-  const [data,setData]=useState<T>(), [error,setError]=useState('');
-  const sequence=useRef(0);
-  const reload=useCallback(async()=>{
-    const request=++sequence.current;
-    try { const value=await load(); if(request===sequence.current){setData(value);setError('')} }
-    catch(e){ if(request===sequence.current)setError(err(e)) }
-  },dependencies);
-  useEffect(()=>{setData(undefined);setError('');void reload();if(interval){const timer=setInterval(()=>{if(document.visibilityState==='visible'&&navigator.onLine)void reload()},interval);return()=>clearInterval(timer)}},[reload,interval]);
-  return {data,error,reload};
+export function useResource<T>(load: () => Promise<T>, dependencies: unknown[], interval = 0) {
+  const [data, setData] = useState<T>(), [error, setError] = useState('');
+  const sequence = useRef(0);
+  const reload = useCallback(async () => {
+    const request = ++sequence.current;
+    try { const value = await load(); if (request === sequence.current) { setData(value); setError(''); } }
+    catch (e) { if (request === sequence.current) setError(err(e)); }
+  }, dependencies);
+  useEffect(() => {
+    setData(undefined); setError(''); void reload();
+    if (!interval) return;
+    const timer = setInterval(() => { if (document.visibilityState === 'visible' && navigator.onLine) void reload(); }, interval);
+    return () => clearInterval(timer);
+  }, [reload, interval]);
+  return { data, error, reload };
 }
-export function ReadAloud({text,lang}:{text:string;lang:Language}){
-  const t=useL();
-  if(!('speechSynthesis' in window)) return null;
-  return <Button variant="quiet" type="button" onClick={()=>{speechSynthesis.cancel();const msg=new SpeechSynthesisUtterance(text);msg.lang=lang==='hi'?'hi-IN':'en-IN';speechSynthesis.speak(msg)}}>{t('Read aloud')}</Button>;
+export function speak(text: string, lang: Language) {
+  speechSynthesis.cancel();
+  const message = new SpeechSynthesisUtterance(text), code = lang === 'hi' ? 'hi-IN' : 'en-IN';
+  message.lang = code; message.rate = 0.95;
+  const voice = speechSynthesis.getVoices().find(v => v.lang === code) ?? speechSynthesis.getVoices().find(v => v.lang.startsWith(lang));
+  if (voice) message.voice = voice;
+  speechSynthesis.speak(message);
+}
+export function ReadAloud({ text, lang }: { text: string; lang: Language }) {
+  const t = useL();
+  if (!('speechSynthesis' in window)) return null;
+  return <Button variant="quiet" type="button" onClick={() => speak(text, lang)}><Volume2 size={18}/>{t('Read aloud')}</Button>;
 }

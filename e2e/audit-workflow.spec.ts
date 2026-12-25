@@ -126,6 +126,8 @@ test('a new buyer, leader and member take one order from registration to the mem
     await member.goto(url);
     await press(member, 'Accept work');
     await expect(section(member, 'Earlier invitations').getByText('Accepted', { exact: true })).toBeVisible();
+    await expect(member.getByText('You accepted this work. It starts when the buyer’s payment is verified.', { exact: true })).toBeVisible();
+    await expect(member.getByText('You have no work in this order.', { exact: true })).toHaveCount(0);
   });
   await test.step('the buyer asks for a change, accepts the second quote, and pays the advance after a declined attempt', async () => {
     const sendQuote = async () => { await leader.reload(); await field(leader, 'Price for all units (₹)').fill('1000'); await confirm(leader, 'Send quote to buyer'); await expect(leader.getByText(/A quote is with the buyer until/)).toBeVisible(); };

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { indiaDay, inDays } from '../packages/shared/model.ts';
-import { field, noOverflow, press, section, signIn, watch } from './helpers.ts';
+import { createAccount, field, noOverflow, press, section, signIn, watch } from './helpers.ts';
 
 const widths = [320, 360, 390, 768, 1024, 1440];
 test('public pages, the marketplace and every workspace screen fit phones, tablets and desktops', async ({ browser, page }) => {
@@ -83,12 +83,12 @@ test('a phone request reaches the leader on a desktop, and an applicant joins af
   await expect(section(leader, 'Buyer request').getByText(address)).toBeVisible();
 
   await applicant.goto('/signin');
-  await press(applicant, 'Create account');
+  await applicant.getByRole('link', { name: 'Create an account', exact: true }).press('Enter');
   await press(applicant.getByRole('group', { name: 'Account role' }), 'SHG Member');
   await field(applicant, 'Name').fill(name);
   await field(applicant, 'Email').fill('browser-' + info.project.name + '@example.test');
   await field(applicant, 'Password').fill('FictionalTest!26');
-  await press(applicant, 'Create account');
+  await createAccount(applicant, 'browser-' + info.project.name + '@example.test');
   await expect(applicant.getByRole('heading', { name: 'Hello, Browser', level: 1 })).toBeVisible();
   await applicant.goto('/workspace/earnings');
   await expect(applicant.getByRole('heading', { name: 'Join a group to continue' })).toBeVisible();

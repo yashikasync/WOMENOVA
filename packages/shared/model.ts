@@ -10,7 +10,14 @@ export type Profile = {
   buyerType: 'individual' | 'business'; organization: string; groupId?: string; fictional: boolean;
   addresses?: Address[];
 };
-export type User = Profile & { password: string };
+export type User = Profile & { password: string; emailVerified: boolean };
+/** The account, and a leader's group, that will be made when the emailed code is entered. */
+export type Signup = { user: Omit<User, 'id'|'groupId'|'emailVerified'>; group?: Pick<Group, 'name'|'location'|'category'|'description'|'affiliation'|'declaredMembers'> };
+/**
+ * A 6-digit code sent by email. `asked` is what the person typed. `email` is empty when nothing was sent,
+ * because no account matched. Such a request behaves like any other, so it does not show which accounts exist.
+ */
+export type EmailCode = { id: string; purpose: 'signup'|'reset'; asked: string; email: string; hash: string; sent: number; expires: number; attempts: number; used?: boolean; signup?: Signup; userId?: string; ticket?: string };
 export type Group = {
   id: string; leaderId: string; name: string; location: string; description: string; joinCode: string;
   open: boolean; category: string; requiredSkills: string[]; capital: number; equipment: string[];
@@ -91,7 +98,7 @@ export type State = {
   users: User[]; groups: Group[]; products: Product[]; materials: Material[]; applications: Application[];
   orders: Order[]; audit: Audit[]; notifications: Notification[]; movements: Movement[];
   sessions: { hash: string; userId: string; expires: number }[];
-  recovery: { hash: string; userId: string; expires: number }[];
+  recovery: { hash: string; userId: string; expires: number }[]; codes: EmailCode[];
   sync: { actor: string; key: string }[]; gatewayEvents: string[]; aiRuns: AiRun[];
 };
 export type Allocation = { skill: string; pace: Pace; hours: number; openHours: number; recentPaid: number; lowerPaid: boolean; lighterLoad: boolean; pastTasks: number; onTime: number | null; perDay: number };
@@ -145,6 +152,11 @@ export const demos = [
   { role:'member', label:'Unaffiliated member', email:'applicant@womenova.demo' },
 ] as const;
 export const defaultSkills = ['Cutting', 'Stitching', 'Finishing', 'Packing', 'Printing', 'Weaving', 'Candle making', 'Quality checking'];
+/** An Indian mobile number as +91XXXXXXXXXX. Accepts 10 digits with or without +91, spaces or dashes. */
+export function indianMobile(value: string) {
+  const digits = /^(?:\+?91)?([6-9]\d{9})$/.exec(value.replace(/[\s\p{Pd}]/gu, ''))?.[1];
+  return digits && '+91' + digits;
+}
 export const indiaDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Kolkata', year:'numeric', month:'2-digit', day:'2-digit' }).format(d);
 /** A date as people read it, such as 13 Jan 2027. */
 export const dayLabel = (date: string, language: Language = 'en') => new Date(date).toLocaleDateString(language === 'hi' ? 'hi-IN' : 'en-IN', { timeZone:'Asia/Kolkata', day:'numeric', month:'short', year:'numeric' });

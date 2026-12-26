@@ -49,7 +49,6 @@ export const hindiWorkspace: Record<string,string> = {
   'Group description':'समूह का परिचय',
   'Recover account':'खाते तक फिर से पहुँचें',
   'Recovery key':'खाता वापसी की कुंजी',
-  'Use recovery key':'खाता वापसी की कुंजी इस्तेमाल करें',
   'New password':'नया पासवर्ड',
   'Reset password':'पासवर्ड बदलें',
   'Account recovery':'खाता वापसी',

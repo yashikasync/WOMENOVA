@@ -9,14 +9,14 @@ test('the welcome page is simple, the marketplace needs an account, and discover
   await expect(page.getByText(/hackathon|HackRush|Tech4Bharat|@womenova\.demo|Try the demo/i)).toHaveCount(0);
   await entry.getByRole('link', { name: /^SHG Member/ }).press('Enter');
   await expect(page).toHaveURL(/\/signin\?role=member$/);
-  await press(page, 'Create account');
+  await page.getByRole('link', { name: 'Create an account', exact: true }).press('Enter');
   await expect(page.getByRole('button', { name: 'SHG Member', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.goto('/marketplace');
   await expect(page).toHaveURL(/\/signin$/);
-  await field(page, 'Email').fill('buyer@womenova.demo');
+  await field(page, 'Email or phone number').fill('buyer@womenova.demo');
   await field(page, 'Password').fill('not the right password');
   await press(page, 'Sign in');
-  await expect(page.getByRole('alert')).toHaveText('Email or password is incorrect.');
+  await expect(page.getByRole('alert')).toHaveText('Email, phone number or password is incorrect.');
   await field(page, 'Password').fill(process.env.WOMENOVA_DEMO_PASSWORD!);
   await press(page, 'Sign in');
   await expect(page).toHaveURL(/\/workspace\/marketplace$/);

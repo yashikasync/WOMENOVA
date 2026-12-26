@@ -16,9 +16,16 @@ const details = {
   buyerType:z.enum(['individual','business']), organization:text.max(120),
 };
 export const profileBody = z.object(details);
-export const loginBody = z.object({email:z.email().max(180).transform(x=>x.toLowerCase()),password:z.string().min(8).max(128)});
-export const registerBody = loginBody.extend({
-  ...details, password:z.string().min(10).max(128), role:z.enum(roles),
+const secret = z.string().length(43), newPassword = z.string().min(10).max(128);
+/** `login` is an email address or an Indian mobile number. */
+export const forgotBody = z.object({login:required.max(180)});
+export const loginBody = forgotBody.extend({password:z.string().min(1).max(128)});
+export const resendBody = z.object({request:secret});
+export const codeBody = resendBody.extend({code:z.string().transform(x=>x.replace(/\s/g,'')).pipe(z.string().regex(/^\d{6}$/))});
+export const resetBody = z.object({ticket:secret,password:newPassword});
+export const recoverBody = z.object({key:secret,password:newPassword});
+export const registerBody = z.object({
+  ...details, email:z.email().max(180).transform(x=>x.toLowerCase()), password:newPassword, role:z.enum(roles),
   groupName:text, category:text, declaredMembers:count, affiliation:text, description:text, declaration:z.boolean(),
 });
 export const groupBody = z.object({name:required,location:required,description:required,category:required,open:z.boolean(),

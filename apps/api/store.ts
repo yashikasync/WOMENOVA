@@ -2,6 +2,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
+import { indianMobile } from '../../packages/shared/model.ts';
 import type { Order, State } from '../../packages/shared/model.ts';
 import { empty, seed } from './seed.ts';
 
@@ -43,9 +44,10 @@ const child = (name: typeof nested[number], columns: Table['columns']): Table =>
 /** Parents come before children, so reads can attach nested records to their order. */
 const tables: Table[] = [
   top('groups','groups',{ leader_id: g => g.leaderId, join_code: g => g.joinCode }),
-  top('users','users',{ email: u => u.email, role: u => u.role, group_id: u => u.groupId ?? null }),
+  top('users','users',{ email: u => u.email, role: u => u.role, group_id: u => u.groupId ?? null, email_verified: u => !!u.emailVerified, phone: u => indianMobile(u.phone) === u.phone ? u.phone : null }),
   top('sessions','sessions',{ user_id: s => s.userId }, s => s.hash),
   top('recovery_keys','recovery',{ user_id: r => r.userId }, r => r.hash),
+  top('email_codes','codes',{ email: c => c.email, purpose: c => c.purpose, attempts: c => c.attempts }),
   top('applications','applications',{ group_id: a => a.groupId, member_id: a => a.memberId, status: a => a.status }),
   top('materials','materials',{ group_id: m => m.groupId, stock: m => m.stock, price_paise: m => m.price }),
   top('products','products',{ group_id: p => p.groupId, published: p => p.published, category: p => p.category, price_paise: p => p.price }),
@@ -133,6 +135,14 @@ async function importLegacy(query: Query) {
   if (!rows[0]) return;
   const state = { ...empty(), ...rows[0].data } as State;
   for (const order of state.orders) for (const key of nested) (order as Item)[key] ??= [];
+  // The same rules as in 002_accounts.sql, which ran before these accounts were here.
+  const taken = new Set<string>();
+  for (const user of state.users) {
+    const phone = indianMobile(user.phone);
+    user.emailVerified = true;
+    if (phone) user.phone = taken.has(phone) ? phone.replace(/^(\+91)(\d{5})/, '$1 $2 ') : phone;
+    if (phone) taken.add(phone);
+  }
   await save(query, snapshot(empty()), state);
 }
 

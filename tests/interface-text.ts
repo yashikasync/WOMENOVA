@@ -46,7 +46,7 @@ export function interfaceText(): Found {
 /** Errors, notifications and history entries written by the server. Messages joined from parts are listed separately. */
 export function serverText(): { fixed: Found; joined: Found } {
   const fixed: Found = new Map(), joined: Found = new Map();
-  for (const file of ['main.ts','workflow.ts','payments.ts','rules.ts','razorpay.ts','views.ts','insights.ts','ai/briefs.ts']) {
+  for (const file of ['main.ts','accounts.ts','email.ts','workflow.ts','payments.ts','rules.ts','razorpay.ts','views.ts','insights.ts','ai/briefs.ts']) {
     const collect = (node: ts.Node | undefined): void => {
       if (!node) return;
       if (ts.isStringLiteral(node)) add(fixed, node.text, file);

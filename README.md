@@ -36,6 +36,14 @@ All of them use the password in `.env`, on the line `WOMENOVA_DEMO_PASSWORD`. It
 
 More members are `gul-member-2@womenova.demo` to `gul-member-10@womenova.demo`. The other leaders are `leader-sutra@womenova.demo` and `leader-roshni@womenova.demo`. The [demo walkthrough](docs/DEMO_SCRIPT.md) takes one order from request to payout.
 
+People can also sign in with an Indian mobile number if they added one at sign-up or in their profile. Demo accounts have no inbox, so "Forgot password?" does nothing for them.
+
+## Email codes
+
+New accounts and forgotten passwords need a 6-digit code sent by email. With `EMAIL_MODE=console` in `.env`, the code is printed in the window that runs the site instead. This works only on your computer. New `.env` files have this line; add it to an older one and restart.
+
+To send real emails, remove that line and set `BREVO_API_KEY=` and `BREVO_SENDER_EMAIL=`. The [deployment guide](docs/DEPLOYMENT.md) explains how to get them.
+
 ## Connect Gemini and Razorpay Test Mode
 
 Both are optional. Without them, payments are simulated and labelled, and answers are calculated from records and say so. Keys go only in `.env`, which Git ignores. OneDrive may still back that file up if this folder is synced.

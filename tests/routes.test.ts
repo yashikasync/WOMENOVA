@@ -6,19 +6,22 @@ import { randomUUID } from 'node:crypto';
 import { buildApp } from '../apps/api/main.ts';
 import { createStore } from '../apps/api/store.ts';
 import type { Order, Profile } from '../packages/shared/model.ts';
+import { mailbox } from './helpers.ts';
 
 process.env.PAYMENT_ADAPTER='mock';
+process.env.EMAIL_MODE='console';
 delete process.env.GEMINI_API_KEY;
 const password=process.env.WOMENOVA_DEMO_PASSWORD=randomUUID();
 const store=await createStore({seedDemo:true});
-const server=buildApp(store,{demo:true}).listen(0,'127.0.0.1');
+const mail=mailbox();
+const server=buildApp(store,{demo:true,sendEmail:mail.send}).listen(0,'127.0.0.1');
 let base='';
 before(async()=>{if(!server.listening) await once(server,'listening');base='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/v1'});
 after(async()=>{await new Promise<void>(done=>{server.close(()=>done());server.closeAllConnections()});await store.close()});
 
 type Json=Record<string,any>;
 async function signIn(name:string) {
-  const r=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:name+'@womenova.demo',password})});
+  const r=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({login:name+'@womenova.demo',password})});
   assert.equal(r.status,200);
   return session(r);
 }
@@ -35,7 +38,7 @@ const order='/orders/demo-jute-500';
 // The smallest valid PNG header, padded to a realistic size.
 const png=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(200)]);
 async function send(cookieFrom:string,bytes:Buffer,type:string) {
-  const login=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:cookieFrom+'@womenova.demo',password})});
+  const login=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({login:cookieFrom+'@womenova.demo',password})});
   const Cookie=login.headers.get('set-cookie')!.split(';')[0];
   return {Cookie,response:await fetch(base+'/catalog/images',{method:'POST',headers:{Cookie,'Content-Type':type},body:new Uint8Array(bytes)})};
 }
@@ -141,9 +144,11 @@ test('a leader can remove an idle member but not one with accepted work',async()
   assert.deepEqual(after,{member:undefined,open:0,told:true});
 });
 test('members see group photos and one saved answer per group, even when two requests arrive together',async()=>{
-  const register=(email:string)=>fetch(base+'/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:'InventedTest!2026',role:'member',name:'Fictional joiner',phone:'',location:'Jaipur',
-    skills:['Stitching'],hours:6,days:[1,2],experience:'',language:'en',buyerType:'individual',organization:'',groupName:'',category:'',declaredMembers:1,affiliation:'',description:'',declaration:false,email})});
-  const made=await register('joiner@example.test');assert.equal(made.status,201);
+  const post=(path:string,body:object)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const register=(email:string)=>post('/auth/register',{password:'InventedTest!2026',role:'member',name:'Fictional joiner',phone:'',location:'Jaipur',
+    skills:['Stitching'],hours:6,days:[1,2],experience:'',language:'en',buyerType:'individual',organization:'',groupName:'',category:'',declaredMembers:1,affiliation:'',description:'',declaration:false,email});
+  const {request}=await (await register('joiner@example.test')).json() as Json;
+  const made=await post('/auth/register/verify',{request,code:mail.code('joiner@example.test')});assert.equal(made.status,201);
   const cookie=made.headers.get('set-cookie')!.split(';')[0],member=session(made),leader=await signIn('leader');
   const statuses=async()=>Object.fromEntries((await member('/workspace')).member.applications.map((a:Json)=>[a.groupId,a.status]));
   const start=await member('/workspace'),gulmohar=start.groups.find((g:Json)=>g.id==='gulmohar');

@@ -1,0 +1,113 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { translate } from '../apps/web/src/i18n.ts';
+import { emailedCode, field, noOverflow, press, signIn, watch } from './helpers.ts';
+
+const hi = (label: string) => translate(label, 'hi');
+const follow = (page: Page, name: string) => page.getByRole('link', { name, exact: true }).press('Enter');
+const title = (page: Page, name: string) => expect(page.getByRole('heading', { name, level: 1, exact: true })).toBeVisible();
+async function fits(page: Page) {
+  for (const width of [320, 390, 1280]) { await page.setViewportSize({ width, height: 820 }); await noOverflow(page); }
+}
+test('sign up with an emailed code, sign in by phone, and use a recovery key', async ({ page }, info) => {
+  const errors = watch(page), email = 'accounts-' + info.project.name + '@example.test', phone = info.project.name === 'edge' ? '9111111112' : '9111111111';
+  await test.step('the eye button shows and hides the password without sending the form', async () => {
+    await page.goto('/signin');
+    const password = field(page, 'Password');
+    await password.fill('Visible!2026');
+    await expect(password).toHaveAttribute('type', 'password');
+    await press(page, 'Show password');
+    await expect(password).toHaveAttribute('type', 'text');
+    await expect(password).toHaveValue('Visible!2026');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await press(page, 'Hide password');
+    await expect(password).toHaveAttribute('type', 'password');
+    await fits(page);
+  });
+  await test.step('answers are kept when a person goes back to correct them, and the account needs the code', async () => {
+    await follow(page, 'Create an account');
+    await field(page, 'Name').fill('Accounts Person');
+    await field(page, 'Email').fill(email);
+    await field(page, 'Password').fill('FirstInvented!26');
+    await field(page, 'Phone').fill('12345');
+    await fits(page);
+    await press(page, 'Create account');
+    await expect(page.getByRole('alert')).toHaveText('Enter a 10-digit Indian mobile number, or leave it empty.');
+    await field(page, 'Phone').fill(phone.slice(0, 5) + ' ' + phone.slice(5));
+    await press(page, 'Create account');
+    await title(page, 'Enter your code');
+    await expect(page.getByRole('button', { name: 'Send a new code', exact: true })).toBeDisabled();
+    await fits(page);
+    await follow(page, 'Change my details');
+    await expect(field(page, 'Name')).toHaveValue('Accounts Person');
+    await page.goBack();
+    await title(page, 'Enter your code');
+    await page.reload();
+    const code = await emailedCode(email);
+    await field(page, 'Code from the email').fill(code === '000000' ? '000001' : '000000');
+    await press(page, 'Confirm code');
+    await expect(page.getByRole('alert')).toHaveText('That code is not right. Check the newest email and try again.');
+    await field(page, 'Code from the email').fill(code);
+    await press(page, 'Confirm code');
+    await expect(page).toHaveURL(/\/workspace$/);
+  });
+  await test.step('the phone number works for signing in', async () => {
+    await press(page, 'Sign out');
+    await field(page, 'Email or phone number').fill('+91 ' + phone);
+    await field(page, 'Password').fill('FirstInvented!26');
+    await press(page, 'Sign in');
+    await expect(page).toHaveURL(/\/workspace$/);
+  });
+  await test.step('the recovery key still works and is found under the forgotten password page', async () => {
+    await page.goto('/workspace/profile');
+    await press(page, 'Generate recovery key');
+    const key = await page.locator('.feedback code').innerText();
+    await press(page, 'Sign out');
+    await follow(page, 'Forgot password?');
+    await follow(page, 'Use a recovery key instead');
+    await field(page, 'Recovery key').fill(key);
+    await field(page, 'New password').fill('SecondInvented!26');
+    await press(page, 'Show password');
+    await press(page, 'Reset password');
+    await title(page, 'Sign in');
+    await field(page, 'Email or phone number').fill(email);
+    await field(page, 'Password').fill('SecondInvented!26');
+    await press(page, 'Sign in');
+    await expect(page).toHaveURL(/\/workspace\/profile$/);
+  });
+  expect(errors).toEqual([]);
+});
+test('a forgotten password is reset in Hindi with an emailed code, and other devices are signed out', async ({ browser }, info) => {
+  const email = 'forgetful-' + info.project.name + '@example.test', one = await browser.newContext(), two = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true });
+  const laptop = await one.newPage(), phone = await two.newPage(), errors = watch(phone);
+  await signIn(laptop, email);
+  await phone.goto('/signin');
+  await press(phone, 'Switch to Hindi');
+  await follow(phone, hi('Forgot password?'));
+  await title(phone, hi('Forgot password?'));
+  await fits(phone);
+  const sent = (to: string) => expect(phone.getByText('अगर ' + to + ' से कोई खाता जुड़ा है, तो हमने उसके ईमेल पर 6 अंकों का कोड भेजा है।')).toBeVisible();
+  await field(phone, hi('Email or phone number')).fill('nobody-' + email);
+  await press(phone, hi('Send code'));
+  await sent('nobody-' + email);
+  await follow(phone, hi('Use a different email or phone number'));
+  await field(phone, hi('Email or phone number')).fill(email);
+  await press(phone, hi('Send code'));
+  await sent(email);
+  await fits(phone);
+  const english = (await phone.locator('main').innerText()).replace(/\S+@\S+/g, '').match(/[A-Za-z]{3,}/g) ?? [];
+  expect(english.filter(word => word !== 'Womenova'), 'English left on the code page').toEqual([]);
+  await field(phone, hi('Code from the email')).fill(await emailedCode(email));
+  await press(phone, hi('Confirm code'));
+  await title(phone, hi('Choose a new password'));
+  await fits(phone);
+  await press(phone, hi('Show password'));
+  await field(phone, hi('New password')).fill('ThirdInvented!26');
+  await press(phone, hi('Save new password'));
+  await expect(phone).toHaveURL(/\/workspace$/);
+  await laptop.goto('/workspace');
+  await expect(laptop).toHaveURL(/\/signin$/);
+  await signIn(laptop, email, 'ThirdInvented!26');
+  expect(errors).toEqual([]);
+  await Promise.all([one.close(), two.close()]);
+});

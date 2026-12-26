@@ -1,17 +1,17 @@
 import { useContext, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, HandHeart, MapPin, PackageCheck, Sparkles, Users, ShoppingBag } from 'lucide-react';
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import type { groupProfile } from '../../api/views.ts';
-import { Days, GroupFacts } from './member.tsx';
-import type { Profile, PublicGroup, PublicProduct, Role } from '../../../packages/shared/model.ts';
+import { GroupFacts } from './member.tsx';
+import type { Profile, PublicGroup, PublicProduct } from '../../../packages/shared/model.ts';
 import { indiaDay, inDays, money } from '../../../packages/shared/model.ts';
 import { api, currency, num, string } from './api.ts';
-import { Area, Badge, Brand, Button, CheckBox, Choice, Empty, ErrorText, Field, Form, Go, Loading, Locale, PageTitle, Panel, useL, useResource } from './ui.tsx';
+import { Area, Badge, Brand, Button, Choice, Empty, ErrorText, Field, Form, Go, Loading, Locale, PageTitle, Panel, useL, useResource } from './ui.tsx';
 import { Assistant } from './voice.tsx';
 
 export type Catalog={groups:PublicGroup[];products:PublicProduct[];categories:string[]};
 const market='/workspace/marketplace';
-const roleCards=[
+export const roleCards=[
   ['buyer','Buyer',ShoppingBag,'Source goods in bulk and track your orders.'],
   ['leader','SHG Leader',Building2,'Manage your group, orders and production.'],
   ['member','SHG Member',HandHeart,'Find a group, manage work and view earnings.'],
@@ -79,34 +79,4 @@ export function ProductPage({user}:{user:Profile}){const {id}=useParams(),go=use
           <div className="form-grid"><Field label="Quantity" name="quantity" type="number" min={p.minimum} max={10000} defaultValue={p.minimum} required/><Field label="Delivery date" name="date" type="date" min={inDays(indiaDay(),1)} required/><Field label="Budget (₹)" name="budget" type="number" min="0" step=".01"/><Field label="Delivery address" name="address" defaultValue={user.addresses?.[0]?.text} list="saved-addresses" autoComplete="off" required/></div><datalist id="saved-addresses">{user.addresses?.map(a=><option key={a.id} value={a.text}>{a.label}</option>)}</datalist><Area label="Customization" name="custom"/><Area label="Notes" name="note"/>
         </Form>
       </Panel></>:data?<Empty>Product not found.</Empty>:error?null:<Loading/>}</div>;
-}
-export function SignIn({setUser}:{setUser:(p:Profile)=>void}) {
-  const [query]=useSearchParams(),{lang}=useContext(Locale);
-  const [role,setRole]=useState<Role>(()=>roleCards.find(([value])=>value===query.get('role'))?.[0]??'buyer');
-  const [mode,setMode]=useState('login'),[email,setEmail]=useState('');
-  const t=useL();
-  return <div className="container auth-page"><div className="auth-grid"><figure className="auth-photo"><img src="/images/workshop.webp" alt="" fetchPriority="high"/></figure>
-    <Panel><PageTitle name={mode==='register'?'Create account':mode==='recover'?'Recover account':'Sign in'}/>
-    {mode==='register'&&<div className="role-picker" role="group" aria-label={t('Account role')}>{roleCards.map(([value,label])=><Button key={value} variant={role===value?'selected':'secondary'} type="button" aria-pressed={role===value} onClick={()=>setRole(value)}>{t(label)}</Button>)}</div>}
-    {mode==='recover'?<Form submit="Reset password" onSubmit={async f=>{await api('/auth/recover',{key:string(f,'key'),password:string(f,'password')});setMode('login')}} success="Password changed. Sign in with the new password."><Field label="Recovery key" name="key" required/><Field label="New password" type="password" name="password" minLength={10} required/></Form>:
-    <Form key={mode} submit={mode==='register'?'Create account':'Sign in'} success="" onSubmit={async f=>{const credentials={email,password:string(f,'password')};
-      if(mode==='login') setUser(await api<Profile>('/auth/login',credentials));
-      else setUser(await api<Profile>('/auth/register',{...credentials,role,name:string(f,'name'),phone:string(f,'phone'),location:string(f,'location'),skills:string(f,'skills').split(',').map(x=>x.trim()).filter(Boolean),
-        hours:role==='member'?num(f,'hours'):6,days:role==='member'?f.getAll('days').map(Number):[1,2,3,4,5,6],experience:string(f,'experience'),language:f.get('language')==='hi'?'hi':'en',buyerType:string(f,'buyerType')||'individual',organization:string(f,'organization'),groupName:string(f,'groupName'),
-        category:string(f,'category'),declaredMembers:num(f,'declaredMembers')||1,affiliation:string(f,'affiliation'),description:string(f,'description'),declaration:!!f.get('declaration')}));
-    }}>
-      {mode==='register'&&<Field label="Name" name="name" required autoComplete="name"/>}
-      <Field label="Email" name="email" type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} required/>
-      <Field label="Password" name="password" type="password" autoComplete={mode==='login'?'current-password':'new-password'} minLength={mode==='login'?8:10} maxLength={128} required/>
-      {mode==='register'&&<><div className="form-grid"><Field label="Phone" type="tel" name="phone"/><Field label="Location" name="location" required={role==='leader'}/><Choice label="Language" name="language" defaultValue={lang}><option value="en">English</option><option value="hi">हिन्दी</option></Choice></div>
-      {role==='leader'&&<><Field label="SHG name" name="groupName" required/><Field label="Category" name="category" required/><Field label="Declared members" name="declaredMembers" min="1" type="number" required/>
-        <Field label="Affiliation or existing group ID" name="affiliation"/><Area label="Group description" name="description" required/><CheckBox name="declaration" required label="I am authorized to represent this group."/></>}
-      {role==='buyer'&&<><Choice label="Account type" name="buyerType"><option value="individual">{t('Individual')}</option><option value="business">{t('Business')}</option></Choice><Field label="Organization" name="organization"/></>}
-      {role==='member'&&<><p className="muted">{t('You can create an account before joining an SHG.')}</p><Field label="Skills" name="skills" placeholder={t('Stitching, Packing')}/><Area label="Experience" name="experience"/>
-        <Field label="Available hours per day" name="hours" type="number" min={0} max={12} defaultValue={6} required/>
-        <Days selected={[1,2,3,4,5,6]}/></>}</>}
-    </Form>}
-    <div className="auth-links"><Button variant="quiet" type="button" onClick={()=>setMode(mode==='login'?'register':'login')}>{t(mode==='login'?'Create account':'Sign in')}</Button>{mode==='login'&&<Button variant="quiet" onClick={()=>setMode('recover')}>{t('Use recovery key')}</Button>}</div>
-    </Panel></div>
-  </div>;
 }

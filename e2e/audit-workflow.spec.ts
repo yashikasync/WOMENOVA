@@ -2,12 +2,12 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { translate } from '../apps/web/src/i18n.ts';
 import { indiaDay, inDays } from '../packages/shared/model.ts';
-import { confirm, field, open, press, section, watch } from './helpers.ts';
+import { confirm, createAccount, field, open, press, section, watch } from './helpers.ts';
 
 const password = 'AuditFixture!2026', hi = (label: string) => translate(label, 'hi');
 async function register(page: Page, role: 'Buyer' | 'SHG Leader' | 'SHG Member', email: string, name: string, group?: string) {
   await page.goto('/signin');
-  await press(page, 'Create account');
+  await page.getByRole('link', { name: 'Create an account', exact: true }).press('Enter');
   await press(page.getByRole('group', { name: 'Account role' }), role);
   await field(page, 'Name').fill(name);
   await field(page, 'Email').fill(email);
@@ -21,7 +21,7 @@ async function register(page: Page, role: 'Buyer' | 'SHG Leader' | 'SHG Member',
     await page.getByRole('checkbox', { name: 'I am authorized to represent this group.' }).check();
   }
   if (role === 'SHG Member') await field(page, 'Skills').fill('Stitching');
-  await press(page, 'Create account');
+  await createAccount(page, email);
   await expect(page).toHaveURL(/\/workspace$/);
 }
 test('a new buyer, leader and member take one order from registration to the member payout', async ({ browser }, info) => {
@@ -47,7 +47,7 @@ test('a new buyer, leader and member take one order from registration to the mem
     await press(buyer, 'Toggle navigation');
     await press(buyer, 'Sign out');
     await expect(buyer).toHaveURL(/\/signin$/);
-    await field(buyer, 'Email').fill('audit-buyer-' + suffix + '@example.test');
+    await field(buyer, 'Email or phone number').fill('audit-buyer-' + suffix + '@example.test');
     await field(buyer, 'Password').fill(password);
     await press(buyer, 'Sign in');
     await expect(buyer).toHaveURL(/\/workspace$/);

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { field, noOverflow, press, section, signIn, watch } from './helpers.ts';
+import { createAccount, field, noOverflow, press, section, signIn, watch } from './helpers.ts';
 
 const tile = (page: Page, name: string) => page.getByRole('article', { name, exact: true });
 const card = (page: Page, name: string) => page.locator('section.find-card').filter({ has: page.getByRole('link', { name, exact: true }) });
@@ -14,10 +14,10 @@ test('a member explores Home, searches, applies once, joins by code and sees the
   const errors = watch(member), name = 'Tara Search ' + info.project.name, email = 'tara-' + info.project.name + '@example.test';
   await test.step('Home shows photos of real groups and is not the search page', async () => {
     await member.goto('/signin');
-    await press(member, 'Create account');
+    await member.getByRole('link', { name: 'Create an account', exact: true }).press('Enter');
     await press(member.getByRole('group', { name: 'Account role' }), 'SHG Member');
     for (const [label, value] of [['Name', name], ['Email', email], ['Password', 'FictionalTest!26'], ['Location', 'Jaipur'], ['Skills', 'Stitching']]) await field(member, label).fill(value);
-    await press(member, 'Create account');
+    await createAccount(member, email);
     await expect(member.getByRole('heading', { name: 'Hello, Tara', level: 1 })).toBeVisible();
     for (const group of ['Gulmohar Collective', 'Sutra Kala Group', 'Roshni Makers']) {
       const photo = tile(member, group).locator('img');

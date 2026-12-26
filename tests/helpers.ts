@@ -1,3 +1,4 @@
+import type { CodeEmail } from '../apps/api/email.ts';
 import { profile, id, now, price } from '../apps/api/rules.ts';
 import { seed } from '../apps/api/seed.ts';
 import type { Store } from '../apps/api/store.ts';
@@ -30,6 +31,11 @@ export function make(s: State, o: Order, a: Actors, taskId: string, units: numbe
 }
 export function inspect(s: State, o: Order, a: Actors, batchId: string, accepted: number, rejected = 0, rework = 0, source: 'initial'|'rework' = 'initial') {
   mutateOrder(s, a.leader, o.id, { action: 'inspect', batchId, source, accepted, rework, rejected, defect: rejected || rework ? 'Loose stitch' : '', checks: o.product.checklist });
+}
+/** Collects the codes that the site would email. Pass `send` to `buildApp` and set EMAIL_MODE=console. */
+export function mailbox() {
+  const sent: CodeEmail[] = [];
+  return { sent, send: async (mail: CodeEmail) => { sent.push(mail); }, code: (to: string) => sent.findLast(mail => mail.to === to)!.code };
 }
 /** Runs store functions on plain state, for tests that do not need a database. */
 export const memoryStore = (s: State): Store => ({

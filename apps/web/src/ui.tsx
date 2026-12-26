@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, InputHTMLAttributes, ReactNode } from 'react';
-import { ArrowUpRight, Check, ChevronRight, CircleAlert, CircleCheck, Info, LoaderCircle, TriangleAlert, Volume2, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronRight, CircleAlert, CircleCheck, Eye, EyeOff, Info, LoaderCircle, TriangleAlert, Volume2, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Link } from 'react-router';
 import { ApiError, err } from './api.ts';
@@ -33,6 +33,12 @@ function Label({ label, required }: { label: string; required?: boolean }) {
 export function Field({ label, hint, ...attrs }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
   const t = useL(), labelId = useId(), hintId = useId();
   return <label className="field"><span id={labelId}><Label label={label}/></span><input {...attrs} placeholder={attrs.placeholder && t(attrs.placeholder)} aria-labelledby={labelId} aria-describedby={hint ? hintId : undefined}/>{hint && <small id={hintId}>{t(hint)}</small>}</label>;
+}
+/** A password with a button that shows or hides it. The button sits outside the label, so its name does not become part of the label. */
+export function PasswordField({ label, hint, ...attrs }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
+  const t = useL(), id = useId(), hintId = useId(), [shown, show] = useState(false);
+  return <div className="field"><label htmlFor={id}><span><Label label={label}/></span></label><div className="password-input"><input {...attrs} id={id} type={shown ? 'text' : 'password'} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-describedby={hint ? hintId : undefined}/>
+    <button type="button" aria-label={t(shown ? 'Hide password' : 'Show password')} aria-controls={id} onClick={() => show(!shown)}>{shown ? <EyeOff size={20}/> : <Eye size={20}/>}</button></div>{hint && <small id={hintId}>{t(hint)}</small>}</div>;
 }
 export function Area({ label, ...attrs }: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string }) {
   const t = useL(), labelId = useId();

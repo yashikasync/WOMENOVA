@@ -5,7 +5,7 @@ import { addDemoHistory } from './demo.ts';
 
 export const empty = (): State => ({
   users: [], groups: [], products: [], materials: [], applications: [], orders: [], audit: [],
-  notifications: [], movements: [], sessions: [], recovery: [], sync: [], gatewayEvents: [], aiRuns: [],
+  notifications: [], movements: [], sessions: [], recovery: [], codes: [], sync: [], gatewayEvents: [], aiRuns: [],
 });
 
 /** `true` gives the small fixed data set that tests use. `'full'` adds fictional past and current orders. */
@@ -18,7 +18,7 @@ export function seed(include?: boolean | 'full'): State {
   }
   const password = encodePassword(configuredPassword || token());
   const add = (id: string, name: string, role: User['role'], fields: Partial<Profile> = {}) => {
-    s.users.push({ id, name, role, password, email: id + '@womenova.demo', language: 'en', phone: '',
+    s.users.push({ id, name, role, password, email: id + '@womenova.demo', emailVerified: true, language: 'en', phone: '',
       location: 'Jaipur', skills: [], hours: 6, days: [1,2,3,4,5,6], experience: '',
       buyerType: 'individual', organization: '', fictional: true, ...fields });
   };

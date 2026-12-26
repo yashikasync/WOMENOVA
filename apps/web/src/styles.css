@@ -129,8 +129,17 @@ legend{font-size:.83rem;font-weight:750;color:var(--plum);padding-inline:4px}
 .auth-grid{display:grid;gap:24px;align-items:start}
 .auth-photo{display:none}
 .auth-grid>.panel{margin:0;padding:clamp(16px,3.4vw,38px);border-radius:14px}
-.auth-grid>.panel>.form>.action-row>.button{width:100%}
-.auth-links{display:flex;flex-wrap:wrap;gap:4px;margin-top:9px}
+.auth-grid .form>.action-row>.button{width:100%}
+.auth-links{display:flex;flex-wrap:wrap;align-items:center;gap:0 18px;margin-top:9px;font-size:.88rem}
+.auth-links .inline-link{display:inline-flex;align-items:center;min-height:44px}
+.auth-grid .muted{margin:0 0 14px}
+.auth-grid .resend{margin-top:10px}
+.auth-grid .resend+.muted{margin:8px 0 0}
+.password-input{position:relative}
+.password-input input{padding-right:50px}
+.password-input input::-ms-reveal{display:none}
+.password-input button{position:absolute;inset:1px 1px 1px auto;width:46px;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:var(--purple)}
+.password-input button:hover{background:var(--light)}
 .role-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:3px;gap:3px;margin-bottom:19px;border:1px solid var(--border);background:var(--paper);border-radius:12px}
 .role-picker>.button{padding-inline:4px;min-width:0;min-height:44px;background:transparent;border-color:transparent}
 .role-picker>.button.selected{background:white;border-color:var(--border);box-shadow:0 2px 6px #39245c12}

@@ -9,15 +9,18 @@ import { seed } from '../apps/api/seed.ts';
 import { plan, price } from '../apps/api/rules.ts';
 import { indiaDay, inDays } from '../packages/shared/model.ts';
 import type { Order } from '../packages/shared/model.ts';
+import { mailbox } from './helpers.ts';
 
 process.env.PAYMENT_ADAPTER='mock';
+process.env.EMAIL_MODE='console';
 delete process.env.GEMINI_API_KEY;
 const demoPassword=randomUUID();
 process.env.WOMENOVA_DEMO_PASSWORD=demoPassword;
 
 let base='';
 const store=await createStore({seedDemo:true});
-const server=buildApp(store,{demo:true}).listen(0,'127.0.0.1');
+const mail=mailbox();
+const server=buildApp(store,{demo:true,sendEmail:mail.send}).listen(0,'127.0.0.1');
 before(async()=>{if(!server.listening)await once(server,'listening');base='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/v1'});
 after(async()=>{await new Promise<void>(resolve=>server.close(()=>resolve()));await store.close()});
 class Client {
@@ -32,7 +35,11 @@ class Client {
     if(r.headers.get('set-cookie'))this.cookie=r.headers.get('set-cookie')!.split(';')[0];
     return result as T;
   }
-  async user(name:string){await this.call('/auth/login',{email:name+'@womenova.demo',password:demoPassword});return this}
+  async join<T>(details:{email:string}&Record<string,unknown>) {
+    const {request}=await this.call<{request:string}>('/auth/register',details,202);
+    return this.call<T>('/auth/register/verify',{request,code:mail.code(details.email)},201);
+  }
+  async user(name:string){await this.call('/auth/login',{login:name+'@womenova.demo',password:demoPassword});return this}
 }
 const orderKey='demo-jute-500';
 const orderPath='/orders/'+orderKey;
@@ -61,7 +68,7 @@ test('role isolation, independent registration and atomic approval',async()=>{
   await outsider.call(orderPath,undefined,404);
   await buyer.call('/groups/profile',{},400);
   await buyer.call(orderPath+'/action',{action:'invite'},403);
-  const identity=await member.call<{role:string;groupId?:string}>('/auth/register',{...register,email:'workflow-applicant@example.test'},201);
+  const identity=await member.join<{role:string;groupId?:string}>({...register,email:'workflow-applicant@example.test'});
   assert.equal(identity.role,'member');assert.equal(identity.groupId,undefined);
   await member.call(orderPath,undefined,404);
   const one=await member.call<{id:string}>('/groups/apply',{groupId:'gulmohar',message:'Request A'},201);
@@ -181,14 +188,14 @@ test('full prepaid workflow and reconciled test refund before production',async(
 });
 test('one-time account recovery invalidates existing sessions without changing the account role',async()=>{
   const user=new Client(),email='recovery-audit@example.test';
-  await user.call('/auth/register',{...register,email,role:'buyer'},201);
+  await user.join({...register,email,role:'buyer'});
   const token=await user.call<{key:string}>('/auth/recovery-key',{});
   const visitor=new Client(),newPassword='NewFictionalPass!2026';
   await visitor.call('/auth/recover',{key:token.key,password:newPassword});
   assert.equal(await user.call('/auth/me'),null);
   await visitor.call('/auth/recover',{key:token.key,password:'SecondInvalidAttempt!'},400);
-  await visitor.call('/auth/login',{email,password:register.password},401);
-  const recovered=await visitor.call<{role:string}>('/auth/login',{email,password:newPassword});
+  await visitor.call('/auth/login',{login:email,password:register.password},401);
+  const recovered=await visitor.call<{role:string}>('/auth/login',{login:email,password:newPassword});
   assert.equal(recovered.role,'buyer');
   await visitor.call('/auth/logout',{});
   assert.equal(await visitor.call('/auth/me'),null);
@@ -206,7 +213,7 @@ test('protected preview requires its own browser authentication while health and
     const previewOnly=await fetch(origin+'/api/v1/catalog',{headers:{Authorization:authorization}});
     assert.equal(previewOnly.status,401);
     const login=await fetch(origin+'/api/v1/auth/login',{method:'POST',headers:{Authorization:authorization,'Content-Type':'application/json'},
-      body:JSON.stringify({email:'buyer@womenova.demo',password:demoPassword})});
+      body:JSON.stringify({login:'buyer@womenova.demo',password:demoPassword})});
     assert.equal(login.status,200);
     const cookie=login.headers.get('set-cookie')?.split(';')[0];
     assert.ok(cookie);
@@ -227,7 +234,7 @@ test('local preview accepts same-port loopback origins while rejecting foreign, 
   if(!preview.listening)await once(preview,'listening');
   const origin='http://127.0.0.1:'+(preview.address() as AddressInfo).port;
   const submit=(headers:Record<string,string>)=>fetch(origin+'/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json',...headers},
-    body:JSON.stringify({email:'buyer@womenova.demo',password:demoPassword})});
+    body:JSON.stringify({login:'buyer@womenova.demo',password:demoPassword})});
   try {
     for(const host of ['localhost','127.0.0.1','[::1]']) assert.equal((await submit({Origin:'http://'+host+':4180','Sec-Fetch-Site':'same-origin'})).status,200);
     for(const denied of ['http://localhost:4181','https://localhost:4180','http://example.test:4180','null']) assert.equal((await submit({Origin:denied})).status,403);

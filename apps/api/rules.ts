@@ -31,7 +31,7 @@ export function orderFor(s: State, actor: Profile, key: string) {
   requireThat(order && canOpen(s,actor,order), 'Order not found.', 404);
   return order;
 }
-export function profile({password: _password, ...publicFields}: User): Profile { return publicFields; }
+export function profile({password: _password, emailVerified: _verified, ...publicFields}: User): Profile { return publicFields; }
 export function publicGroup(g: Group): PublicGroup {
   const {id,name,location,description,category,open,requiredSkills,fictional} = g;
   return {id,name,location,description,category,open,requiredSkills,fictional};

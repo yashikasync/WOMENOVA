@@ -9,14 +9,16 @@ import { createStore } from './store.ts';
 import type { Store } from './store.ts';
 import { geminiReady, geminiStatus, missingKey } from './ai/gemini.ts';
 import { assistant, assistantBody, brief, briefBody } from './ai/orchestrator.ts';
-import { actionBody, cost, count, day, groupBody, key, loginBody, materialBody, orderBody, productBody, profileBody, registerBody, text, zero } from './contracts.ts';
+import { acceptCode, accountName, codeLife, enterCode, findAccount, freePhone, issueCode } from './accounts.ts';
+import { actionBody, codeBody, cost, count, day, forgotBody, groupBody, key, loginBody, materialBody, orderBody, productBody, profileBody, recoverBody, registerBody, resendBody, resetBody, text, zero } from './contracts.ts';
 import { digest, encodePassword, safeEquals, token, verifiesPassword } from './crypto.ts';
+import { deployed, emailMode, sendCode } from './email.ts';
 import { checkout, failureBody, paymentConfig, processRefund, proofBody, reconcile, reportFailure, sweep, verify, webhook } from './payments.ts';
 import { catalog, closed, equipmentBookings, event, heldQuote, id, inventory, log, now, orderFor, ownGroup, price, Problem, profile, publicGroup, quoteOf, requireThat, reservedCapital, simulate, tell, weightedUnitCost } from './rules.ts';
 import { findListings, groupProfile, orderView, workspace } from './views.ts';
 import { mutateOrder } from './workflow.ts';
 import { indiaDay, inDays, paces } from '../../packages/shared/model.ts';
-import type { AiRun, Group, Pace, Profile, State } from '../../packages/shared/model.ts';
+import type { AiRun, Group, Pace, Signup, State, User } from '../../packages/shared/model.ts';
 
 const sessionLength = 7*86400000;
 const fallbackPassword = encodePassword(token());
@@ -56,7 +58,8 @@ const joinCode=()=>token().slice(0,8).toUpperCase();
 const normalize=(s:string)=>s.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 const link='/workspace/group';
 
-export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previewToken?:string}) {
+export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previewToken?:string; sendEmail?:typeof sendCode}) {
+  const sendEmail=opts.sendEmail??sendCode;
   const app=express();
   const allowedWriteOrigins=writeOrigins();
   app.set('trust proxy',secure()?1:false);
@@ -105,31 +108,102 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
         (!filter.category||p.category===filter.category)&&(!filter.location||p.group.location.toLowerCase().includes(filter.location.toLowerCase()))&&(!filter.max||p.price<=filter.max*100))};
     }));
   }));
+  const emailReady=()=>requireThat(emailMode()!=='off','Womenova cannot send emails right now. Try again later.',503);
+  const newEmail=(s:State,email:string)=>requireThat(!s.users.some(u=>u.email===email),'This email is already registered.');
+  /** Saves the sign-up with a code and emails the code. If the email fails, the code is removed so the person can try again at once. */
+  const confirmEmail=async(find:(s:State)=>Signup)=>{
+    const issued=await store.write(s=>{
+      const signup=find(s), {email}=signup.user;
+      newEmail(s,email);
+      return {...issueCode(s,{purpose:'signup',asked:email,email,signup}),email,language:signup.user.language};
+    });
+    try {await sendEmail({to:issued.email,code:issued.code!,purpose:'signup',language:issued.language})}
+    catch(error) {await store.write(s=>{s.codes=s.codes.filter(c=>c.id!==digest(issued.request))});throw error}
+    return {request:issued.request};
+  };
   api.post('/auth/register',limited(12),async(q,r)=>{
     const data=registerBody.parse(q.body);
-    const password=encodePassword(data.password);
+    emailReady();
+    requireThat(!data.email.endsWith('@womenova.demo'),'This email suffix is reserved for the demo.',400);
+    requireThat(data.role!=='leader'||data.declaration&&data.groupName&&data.location&&data.category&&data.description,'Complete the group declaration and group details.',400);
+    const user={...profileBody.parse(data),email:data.email,role:data.role,password:encodePassword(data.password),fictional:opts.demo};
+    const group=data.role==='leader'?{name:data.groupName,location:data.location,category:data.category,description:data.description,affiliation:data.affiliation,declaredMembers:data.declaredMembers}:undefined;
+    r.status(202).json(await confirmEmail(s=>({user:{...user,phone:freePhone(s,data.phone)},group})));
+  });
+  api.post('/auth/register/resend',limited(12),async(q,r)=>{
+    const {request}=resendBody.parse(q.body);
+    emailReady();
+    r.status(202).json(await confirmEmail(s=>{
+      const waiting=s.codes.find(c=>c.id===digest(request)&&!c.used&&c.sent>Date.now()-3600000)?.signup;
+      requireThat(waiting,'This sign-up has expired. Create your account again.',400);
+      return waiting;
+    }));
+  });
+  // The account, and a leader's group, exist only after this step.
+  api.post('/auth/register/verify',limited(20),async(q,r)=>{
+    const data=codeBody.parse(q.body);
     const response=await store.write(s=>{
-      requireThat(!s.users.some(u=>u.email===data.email),'This email is already registered.');
-      requireThat(!data.email.endsWith('@womenova.demo'),'This email suffix is reserved for the demo.',400);
-      const user={...profileBody.parse(data),id:id(),email:data.email,role:data.role,password,fictional:opts.demo} as Profile & {password:string};
-      if(data.role==='leader') {
-        requireThat(data.declaration&&data.groupName&&data.location&&data.category&&data.description,'Complete the group declaration and group details.',400);
-        const duplicate=s.groups.some(g=>(normalize(g.name)===normalize(data.groupName)&&normalize(g.location)===normalize(data.location))||
-          (!!data.affiliation&&normalize(data.affiliation)===normalize(g.affiliation)));
-        const group:Group={id:id(),leaderId:user.id,name:data.groupName,location:data.location,category:data.category,
-          description:data.description,joinCode:joinCode(),open:true,requiredSkills:[],capital:0,equipment:[],affiliation:data.affiliation,
-          declaredMembers:data.declaredMembers,duplicate,fictional:opts.demo,qcDelegates:[],verified:{}};
+      const row=enterCode(s,'signup',data.request,data.code);
+      if(typeof row==='string') return row;
+      const {user:details,group:declared}=row.signup!;
+      newEmail(s,details.email);
+      const user:User={...details,phone:freePhone(s,details.phone),id:id(),emailVerified:true};
+      if(declared) {
+        const duplicate=s.groups.some(g=>(normalize(g.name)===normalize(declared.name)&&normalize(g.location)===normalize(declared.location))||
+          (!!declared.affiliation&&normalize(declared.affiliation)===normalize(g.affiliation)));
+        const group:Group={...declared,id:id(),leaderId:user.id,joinCode:joinCode(),open:true,requiredSkills:[],capital:0,equipment:[],
+          duplicate,fictional:opts.demo,qcDelegates:[],verified:{}};
         user.groupId=group.id;s.groups.push(group);log(s,user.id,'Group self-declared',duplicate?'Possible duplicate; review details.':'Demo declaration',group.id);
       }
       s.users.push(user);log(s,user.id,'Account created',user.role,user.groupId);
+      for(const c of s.codes) if(c.email===user.email) {c.used=true;delete c.signup}
       return {token:startSession(s,user.id),user:profile(user)};
     });
+    acceptCode(response);
     r.cookie(cookie(),response.token,{...cookieOpts(),maxAge:sessionLength}).status(201).json(response.user);
+  });
+  // Unknown accounts get the same answer after the same work, so this page does not show who has an account.
+  api.post('/auth/forgot',limited(12),async(q,r)=>{
+    const {login}=forgotBody.parse(q.body), asked=accountName(login);
+    requireThat(asked,'Enter an email address or a 10-digit Indian mobile number.',400);
+    emailReady();
+    const issued=await store.write(s=>{
+      const found=findAccount(s,login), user=found?.email.endsWith('@womenova.demo')?undefined:found;
+      return {...issueCode(s,{purpose:'reset',asked,email:user?.email??'',userId:user?.id}),to:user?.email??'',language:user?.language??'en'};
+    });
+    if(issued.code) void sendEmail({to:issued.to,code:issued.code,purpose:'reset',language:issued.language}).catch(()=>{}); // sendEmail logs the reason
+    r.status(202).json({request:issued.request});
+  });
+  api.post('/auth/forgot/verify',limited(20),async(q,r)=>{
+    const data=codeBody.parse(q.body), ticket=token();
+    const result=await store.write(s=>{
+      const row=enterCode(s,'reset',data.request,data.code);
+      if(typeof row==='string') return row;
+      row.ticket=digest(ticket);row.expires=Date.now()+codeLife;
+      return true;
+    });
+    acceptCode(result);
+    r.json({ticket});
+  });
+  api.post('/auth/reset',limited(12),async(q,r)=>{
+    const data=resetBody.parse(q.body), password=encodePassword(data.password);
+    const response=await store.write(s=>{
+      const row=s.codes.find(c=>c.ticket===digest(data.ticket)&&c.expires>Date.now()), user=row&&s.users.find(u=>u.id===row.userId);
+      requireThat(user,'This step has expired. Ask for a new code.',400);
+      user.password=password;user.emailVerified=true;
+      s.sessions=s.sessions.filter(x=>x.userId!==user.id);
+      s.recovery=s.recovery.filter(x=>x.userId!==user.id); // Someone else may have made this key while signed in
+      for(const c of s.codes) if(c.userId===user.id) {c.used=true;delete c.ticket}
+      log(s,user.id,'Password reset with an email code','');
+      return {token:startSession(s,user.id),user:profile(user)};
+    });
+    r.cookie(cookie(),response.token,{...cookieOpts(),maxAge:sessionLength}).json(response.user);
   });
   api.post('/auth/login',limited(40),async(q,r)=>{
     const data=loginBody.parse(q.body);
-    const saved=await store.read(s=>s.users.find(u=>u.email===data.email));
-    requireThat(verifiesPassword(data.password,saved?.password??fallbackPassword)&&saved,'Email or password is incorrect.',401);
+    const saved=await store.read(s=>findAccount(s,data.login));
+    requireThat(verifiesPassword(data.password,saved?.password??fallbackPassword)&&saved,'Email, phone number or password is incorrect.',401);
+    requireThat(saved.emailVerified,'Your email is not confirmed yet. Choose “Forgot password?” to get a code.',403);
     const result=await store.write(s=>{
       requireThat(s.users.find(u=>u.id===saved.id)?.password===saved.password,'Sign in again with your updated password.',401);
       return startSession(s,saved.id);
@@ -150,7 +224,7 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
     return {key:raw};
   })));
   api.post('/auth/recover',limited(12),async(q,r)=>{
-    const data=z.object({key:z.string().length(43),password:z.string().min(10).max(128)}).parse(q.body);
+    const data=recoverBody.parse(q.body);
     await store.write(s=>{
       const row=s.recovery.find(r=>r.hash===digest(data.key)&&r.expires>Date.now());
       requireThat(row,'Recovery key invalid or expired.',400);
@@ -164,12 +238,12 @@ export function buildApp(store:Store, opts:{demo:boolean; static?:boolean; previ
     const values=profileBody.parse(q.body);
     r.json(await store.write(s=>{
       const actor=access(s,q);
-      const user=s.users.find(u=>u.id===actor.id)!;
+      const user=s.users.find(u=>u.id===actor.id)!, phone=freePhone(s,values.phone,user);
       if(user.role==='member'&&user.groupId) {
         const group=s.groups.find(g=>g.id===user.groupId)!;
         group.verified[user.id]=(group.verified[user.id]??[]).filter(v=>values.skills.includes(v));
       }
-      Object.assign(user,values);log(s,user.id,'Profile updated','',user.groupId);
+      Object.assign(user,values,{phone});log(s,user.id,'Profile updated','',user.groupId);
       return profile(user);
     }));
   });
@@ -483,6 +557,8 @@ if(process.argv[1]?.endsWith('main.ts')) {
   requireThat(!secure()||process.env.DATABASE_URL,'A public deployment requires PostgreSQL.',500);
   const adapter=paymentConfig();
   if(process.env.RENDER==='true') requireThat(adapter==='razorpay_test'&&process.env.GEMINI_API_KEY,'Render requires Razorpay Test Mode and Gemini configuration.',500);
+  requireThat(!deployed()||process.env.EMAIL_MODE!=='console','EMAIL_MODE=console prints sign-in codes and is only for local testing. Remove it from this server.',500);
+  if(process.env.RENDER==='true') requireThat(emailMode()==='brevo','Render requires BREVO_API_KEY and BREVO_SENDER_EMAIL, which send the sign-up and password codes.',500);
   const previewToken=process.env.WOMENOVA_PREVIEW_TOKEN;
   if(process.env.RENDER==='true'&&process.env.WOMENOVA_PUBLIC_RELEASE!=='true'){
     requireThat(previewToken,'Set a protected preview passphrase before deploying to Render.',500);
@@ -495,6 +571,8 @@ if(process.argv[1]?.endsWith('main.ts')) {
   const host=process.env.APP_HOST??(secure()?'0.0.0.0':'127.0.0.1');
   if(adapter==='razorpay_test') setInterval(()=>void sweep(store).catch(()=>console.error('Payment check failed')),60000).unref();
   const listener=buildApp(store,{demo,static:true,previewToken}).listen(port,host,()=>console.log('Womenova is running at '+(appOrigin()??'http://localhost:'+port)+' ('+(adapter==='mock'?'simulated payments':'Razorpay Test Mode')+', '+(geminiReady()?'Gemini key found':'Gemini not configured')+'). Press Ctrl+C to stop.'));
+  if(emailMode()==='console') console.log('Email codes are printed in this window (EMAIL_MODE=console).');
+  if(emailMode()==='off') console.error('Email is not set up, so new accounts and forgotten passwords do not work. Set EMAIL_MODE=console for local testing, or BREVO_API_KEY and BREVO_SENDER_EMAIL.');
   if(!geminiReady()) console.error('Gemini is off, so answers are calculated from records. '+missingKey);
   let stopping=false;
   const stop=()=>{

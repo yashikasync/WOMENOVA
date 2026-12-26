@@ -17,7 +17,9 @@ import { actors } from './helpers.ts';
 test('an on-disk database from the first version is imported once, and later requests, sessions and audit rows survive reopening',async()=>{
   const path=await mkdtemp(join(tmpdir(),'womenova-persistence-'));
   const old=JSON.parse(JSON.stringify(seed(true)));
-  delete old.aiRuns; for(const o of old.orders) delete o.expenses;
+  delete old.aiRuns; delete old.codes; for(const o of old.orders) delete o.expenses;
+  for(const u of old.users) delete u.emailVerified;
+  old.users[0].phone='98765 43210';old.users[1].phone='+919876543210';
   old.users[0].name='Name from the old database';
   const first=new PGlite(path);
   await first.exec('CREATE TABLE womenova_workspace (id smallint PRIMARY KEY CHECK (id = 1), revision bigint NOT NULL DEFAULT 0, data jsonb NOT NULL)');
@@ -26,6 +28,7 @@ test('an on-disk database from the first version is imported once, and later req
   let store=await createStore({path,seedDemo:'full'});
   try {
     assert.deepEqual(await store.read(s=>[s.users.length,s.orders.length,s.users[0].name]),[old.users.length,old.orders.length,'Name from the old database'],'Demo records are not added on top');
+    assert.deepEqual(await store.read(s=>[s.users.every(u=>u.emailVerified),s.users[0].phone,s.users[1].phone]),[true,'+919876543210','+91 98765 43210']);
     const requestId=await store.write(s=>{
       const a=actors(s), o=s.orders[0];
       mutateOrder(s,a.leader,o.id,{action:'invite'});
